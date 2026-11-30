@@ -3,6 +3,7 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../../data/local_database.dart';
 import '../../data/music_models.dart';
 import '../../data/settings_store.dart';
 import '../../data/sonora_api.dart';
@@ -184,82 +185,13 @@ class _HomeFeed extends StatelessWidget {
     final shelves = sections
         .where((s) => s.items.isNotEmpty)
         .toList(growable: false);
-    final db = SonoraScope.of(context).database;
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.only(bottom: kSpaceXxl),
       children: <Widget>[
         const _QuickAccessSection(),
-        if (db != null)
-          FutureBuilder<List<Map<String, Object?>>>(
-            future: db.getPlaylists(),
-            builder: (context, snapshot) {
-              final playlists =
-                  snapshot.data ?? const <Map<String, Object?>>[];
-              if (playlists.isEmpty) return const SizedBox.shrink();
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  const SectionHeader(title: 'Playlist kamu'),
-                  SizedBox(
-                    height: 174,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: kSpaceLg),
-                      itemCount: playlists.length,
-                      separatorBuilder: (_, _) =>
-                          const SizedBox(width: kSpaceMd),
-                      itemBuilder: (context, index) {
-                        final row = playlists[index];
-                        return SizedBox(
-                          width: 136,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              InkWell(
-                                onTap: () => Navigator.of(context).push<void>(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => PlaylistDetailScreen(
-                                      id: row['id'] as String,
-                                      name:
-                                          row['name'] as String? ?? 'Playlist',
-                                    ),
-                                  ),
-                                ),
-                                borderRadius: BorderRadius.circular(kRadiusMd),
-                                child: _PlaylistCollage(
-                                  id: row['id'] as String,
-                                  size: 132,
-                                  url: row['artwork_url'] as String?,
-                                  path: row['artwork_path'] as String?,
-                                ),
-                              ),
-                              const SizedBox(height: kSpaceXs),
-                              Text(
-                                row['name'] as String? ?? '',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: context.texts.bodyMedium?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              Text(
-                                'Kamu',
-                                style: context.texts.bodySmall?.copyWith(
-                                  color: context.scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
+        const _PlaylistShelf(),
         const _DailyRecommendations(),
         const _RecentListening(),
         if (featured != null)
@@ -278,19 +210,133 @@ class _HomeFeed extends StatelessWidget {
   }
 }
 
-class _QuickAccessSection extends StatelessWidget {
-  const _QuickAccessSection();
+/// Rak "Playlist kamu" dengan future stabil (tidak dibuat ulang tiap build).
+class _PlaylistShelf extends StatefulWidget {
+  const _PlaylistShelf();
+
+  @override
+  State<_PlaylistShelf> createState() => _PlaylistShelfState();
+}
+
+class _PlaylistShelfState extends State<_PlaylistShelf> {
+  Future<List<Map<String, Object?>>>? _future;
+  LocalDatabase? _db;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final LocalDatabase? db = SonoraScope.of(context).database;
+    if (!identical(db, _db)) {
+      _db = db;
+      _future = db?.getPlaylists();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final db = SonoraScope.of(context).database;
-    if (db == null) return const SizedBox.shrink();
+    final Future<List<Map<String, Object?>>>? future = _future;
+    if (future == null) return const SizedBox.shrink();
+    return FutureBuilder<List<Map<String, Object?>>>(
+      future: future,
+      builder: (context, snapshot) {
+        final playlists = snapshot.data ?? const <Map<String, Object?>>[];
+        if (playlists.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const SectionHeader(title: 'Playlist kamu'),
+            SizedBox(
+              height: 174,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: kSpaceLg),
+                itemCount: playlists.length,
+                separatorBuilder: (_, _) => const SizedBox(width: kSpaceMd),
+                itemBuilder: (context, index) {
+                  final row = playlists[index];
+                  return SizedBox(
+                    width: 136,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        InkWell(
+                          onTap: () => Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => PlaylistDetailScreen(
+                                id: row['id'] as String,
+                                name: row['name'] as String? ?? 'Playlist',
+                              ),
+                            ),
+                          ),
+                          borderRadius: BorderRadius.circular(kRadiusMd),
+                          child: _PlaylistCollage(
+                            id: row['id'] as String,
+                            size: 132,
+                            url: row['artwork_url'] as String?,
+                            path: row['artwork_path'] as String?,
+                          ),
+                        ),
+                        const SizedBox(height: kSpaceXs),
+                        Text(
+                          row['name'] as String? ?? '',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.texts.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          'Kamu',
+                          style: context.texts.bodySmall?.copyWith(
+                            color: context.scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _QuickAccessSection extends StatefulWidget {
+  const _QuickAccessSection();
+
+  @override
+  State<_QuickAccessSection> createState() => _QuickAccessSectionState();
+}
+
+class _QuickAccessSectionState extends State<_QuickAccessSection> {
+  Future<List<Object>>? _future;
+  LocalDatabase? _db;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final LocalDatabase? db = SonoraScope.of(context).database;
+    if (!identical(db, _db)) {
+      _db = db;
+      _future = db == null
+          ? null
+          : Future.wait<Object>(<Future<Object>>[
+              db.getPlaylists(),
+              db.getRecentPlaybacks(limit: 8),
+            ]);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Future<List<Object>>? future = _future;
+    if (future == null) return const SizedBox.shrink();
 
     return FutureBuilder<List<Object>>(
-      future: Future.wait<Object>(<Future<Object>>[
-        db.getPlaylists(),
-        db.getRecentPlaybacks(limit: 8),
-      ]),
+      future: future,
       builder: (context, snapshot) {
         if (!snapshot.hasData) return const SizedBox.shrink();
         final playlists = snapshot.data![0] as List<Map<String, Object?>>;
@@ -394,108 +440,142 @@ class _QuickCard extends StatelessWidget {
   }
 }
 
-class _DailyRecommendations extends StatelessWidget {
+class _DailyRecommendations extends StatefulWidget {
   const _DailyRecommendations();
 
   @override
+  State<_DailyRecommendations> createState() => _DailyRecommendationsState();
+}
+
+class _DailyRecommendationsState extends State<_DailyRecommendations> {
+  Future<List<MusicItem>>? _future;
+  String _topArtist = '';
+  LocalDatabase? _db;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final SonoraScope scope = SonoraScope.of(context);
+    final LocalDatabase? db = scope.database;
+    if (!identical(db, _db)) {
+      _db = db;
+      _future = db == null ? null : _compute(scope, db);
+    }
+  }
+
+  /// Menghitung rekomendasi sekali: artis teratas dari riwayat sehari lalu
+  /// pencarian terkait, disaring agar tidak mengulang lagu yang sudah didengar.
+  Future<List<MusicItem>> _compute(SonoraScope scope, LocalDatabase db) async {
+    final List<MusicItem> heard = await db.getPlaybacksSince(
+      DateTime.now().subtract(const Duration(days: 1)).millisecondsSinceEpoch,
+    );
+    if (heard.isEmpty) return const <MusicItem>[];
+    final Map<String, int> counts = <String, int>{};
+    for (final MusicItem item in heard) {
+      for (final String artist in item.artist.split(',')) {
+        final String name = artist.trim();
+        if (name.isNotEmpty) {
+          counts.update(name, (int c) => c + 1, ifAbsent: () => 1);
+        }
+      }
+    }
+    if (counts.isEmpty) return const <MusicItem>[];
+    final String topArtist =
+        counts.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
+    final List<MusicSection> matches;
+    if (scope.settings.isConfigured) {
+      matches = await scope.api.search(topArtist).catchError(
+            (Object _) => scope.ytService.search(topArtist).then(
+                  (List<MusicItem> items) => <MusicSection>[
+                    MusicSection(title: topArtist, items: items),
+                  ],
+                ),
+          );
+    } else {
+      final List<MusicItem> items = await scope.ytService.search(topArtist);
+      matches = <MusicSection>[MusicSection(title: topArtist, items: items)];
+    }
+    final Set<String> heardIds = heard
+        .map((MusicItem item) => item.videoId)
+        .whereType<String>()
+        .toSet();
+    final List<MusicItem> items = <MusicItem>[
+      for (final MusicSection section in matches)
+        for (final MusicItem item in section.items)
+          if (!heardIds.contains(item.videoId)) item,
+    ];
+    if (mounted) setState(() => _topArtist = topArtist);
+    return items.take(10).toList(growable: false);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final db = SonoraScope.of(context).database;
-    if (db == null) return const SizedBox.shrink();
+    final Future<List<MusicItem>>? future = _future;
+    if (future == null) return const SizedBox.shrink();
 
     return FutureBuilder<List<MusicItem>>(
-      future: db.getPlaybacksSince(
-        DateTime.now().subtract(const Duration(days: 1)).millisecondsSinceEpoch,
-      ),
+      future: future,
       builder: (context, snapshot) {
-        final heard = snapshot.data ?? const <MusicItem>[];
-        if (heard.isEmpty) return const SizedBox.shrink();
-        final counts = <String, int>{};
-        for (final item in heard) {
-          for (final artist in item.artist.split(',')) {
-            final name = artist.trim();
-            if (name.isNotEmpty) {
-              counts.update(name, (count) => count + 1, ifAbsent: () => 1);
-            }
-          }
-        }
-        if (counts.isEmpty) return const SizedBox.shrink();
-        final topArtist = counts.entries
-            .reduce((a, b) => a.value >= b.value ? a : b)
-            .key;
-        final scope = SonoraScope.of(context);
-        return FutureBuilder<List<MusicSection>>(
-          future: scope.settings.isConfigured
-              ? scope.api.search(topArtist).catchError(
-                    (Object _) => scope.ytService.search(topArtist).then(
-                          (items) => <MusicSection>[
-                            MusicSection(title: topArtist, items: items),
-                          ],
-                        ),
-                  )
-              : scope.ytService.search(topArtist).then(
-                    (items) => <MusicSection>[
-                      MusicSection(title: topArtist, items: items),
-                    ],
-                  ),
-          builder: (context, recommendations) {
-            final matches = recommendations.data ?? const <MusicSection>[];
-            final heardIds = heard
-                .map((item) => item.videoId)
-                .whereType<String>()
-                .toSet();
-            final items = <MusicItem>[];
-            for (final section in matches) {
-              for (final item in section.items) {
-                if (!heardIds.contains(item.videoId)) {
-                  items.add(item);
-                }
-              }
-            }
-            if (items.isEmpty) return const SizedBox.shrink();
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                SectionHeader(
-                  title: 'Rekomendasi harian',
-                  trailing: Text(
-                    'Dari $topArtist',
-                    style: context.texts.bodySmall,
-                  ),
+        final List<MusicItem> items = snapshot.data ?? const <MusicItem>[];
+        if (items.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            SectionHeader(
+              title: 'Rekomendasi harian',
+              trailing: Text(
+                'Dari $_topArtist',
+                style: context.texts.bodySmall,
+              ),
+            ),
+            SizedBox(
+              height: 214,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: kSpaceLg),
+                itemCount: items.length,
+                separatorBuilder: (_, _) => const SizedBox(width: kSpaceMd),
+                itemBuilder: (_, index) => ShelfCard(
+                  item: items[index],
+                  onOpen: () => PlayerActions.of(context).open(items[index]),
                 ),
-                SizedBox(
-                  height: 214,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: kSpaceLg),
-                    itemCount: items.take(10).length,
-                    separatorBuilder: (_, _) =>
-                        const SizedBox(width: kSpaceMd),
-                    itemBuilder: (_, index) => ShelfCard(
-                      item: items[index],
-                      onOpen: () =>
-                          PlayerActions.of(context).open(items[index]),
-                    ),
-                  ),
-                ),
-              ],
-            );
-          },
+              ),
+            ),
+          ],
         );
       },
     );
   }
 }
 
-class _RecentListening extends StatelessWidget {
+class _RecentListening extends StatefulWidget {
   const _RecentListening();
 
   @override
+  State<_RecentListening> createState() => _RecentListeningState();
+}
+
+class _RecentListeningState extends State<_RecentListening> {
+  Future<List<MusicItem>>? _future;
+  LocalDatabase? _db;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final LocalDatabase? db = SonoraScope.of(context).database;
+    if (!identical(db, _db)) {
+      _db = db;
+      _future = db?.getRecentPlaybacks(limit: 10);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final db = SonoraScope.of(context).database;
-    if (db == null) return const SizedBox.shrink();
+    final Future<List<MusicItem>>? future = _future;
+    if (future == null) return const SizedBox.shrink();
 
     return FutureBuilder<List<MusicItem>>(
-      future: db.getRecentPlaybacks(limit: 10),
+      future: future,
       builder: (context, snapshot) {
         final tracks = snapshot.data ?? const <MusicItem>[];
         if (tracks.isEmpty) return const SizedBox.shrink();

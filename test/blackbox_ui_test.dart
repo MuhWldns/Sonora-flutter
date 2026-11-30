@@ -272,8 +272,11 @@ class FakeLocalDatabase extends Fake implements LocalDatabase {
     });
   }
 
+  int getPlaylistsCalls = 0;
+
   @override
   Future<List<Map<String, Object?>>> getPlaylists() async {
+    getPlaylistsCalls++;
     return playlists.map((Map<String, Object?> p) {
       final List<MusicItem> tracks = playlistTracks[p['id']] ?? <MusicItem>[];
       return <String, Object?>{
@@ -1297,6 +1300,53 @@ void main() {
       expect(find.text('Sorotan hari ini'), findsOneWidget);
       // Tipe item ditampilkan sebagai label Indonesia, bukan string mentah.
       expect(find.text('song'), findsNothing);
+    });
+  });
+
+  group('Modul 12: TC-PERF (Dekode Gambar Hemat)', () {
+    testWidgets('TC-PERF-01: CoverArt mendekode gambar sesuai ukuran tampil', (
+      WidgetTester tester,
+    ) async {
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+
+      await tester.pumpWidget(
+        harness.buildApp(
+          const CoverArt(url: 'https://img.example/a.jpg', size: 44),
+        ),
+      );
+      await tester.pump();
+
+      final Image image = tester.widget<Image>(find.byType(Image));
+      final ImageProvider provider = image.image;
+      expect(provider, isA<ResizeImage>());
+      expect((provider as ResizeImage).width, lessThanOrEqualTo(44 * 3));
+    });
+  });
+
+  group('Modul 13: TC-STABLE (Future Beranda Stabil)', () {
+    testWidgets('TC-STABLE-01: getPlaylists tidak dipanggil ulang saat rebuild biasa', (
+      WidgetTester tester,
+    ) async {
+      final FakeYouTubeMusicService ytService = FakeYouTubeMusicService(
+        trendingResult: <MusicItem>[kTestSong1],
+      );
+      final TestHarness harness = await TestHarness.create(customYt: ytService);
+      addTearDown(harness.dispose);
+      await harness.database.createPlaylist('p1', 'Satu');
+
+      await tester.pumpWidget(harness.buildApp(const HomeScreen()));
+      await tester.pumpAndSettle();
+      final FakeLocalDatabase db = harness.database as FakeLocalDatabase;
+      final int afterFirst = db.getPlaylistsCalls;
+
+      // Rebuild biasa: notifikasi settings membangun ulang ListenableBuilder
+      // beranda tanpa memuat ulang seksi (proxy tidak berubah).
+      harness.settings.notifyListeners();
+      await tester.pumpAndSettle();
+      await tester.pumpAndSettle();
+
+      expect(db.getPlaylistsCalls, afterFirst);
     });
   });
 }

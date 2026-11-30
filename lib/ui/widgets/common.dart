@@ -73,6 +73,10 @@ class CoverArt extends StatelessWidget {
     final BorderRadius borderRadius =
         BorderRadius.circular(circle ? size / 2 : radius);
     final String? source = (url != null && url!.isNotEmpty) ? url : null;
+    // Dekode hanya sebesar ukuran tampil (dikalikan rasio piksel perangkat)
+    // agar thumbnail kecil tidak mendekode gambar resolusi penuh.
+    final int cacheSize =
+        (size * MediaQuery.devicePixelRatioOf(context)).round().clamp(1, 4096);
     return ClipRRect(
       borderRadius: borderRadius,
       child: SizedBox(
@@ -86,6 +90,8 @@ class CoverArt extends StatelessWidget {
                   fit: BoxFit.cover,
                   width: size,
                   height: size,
+                  cacheWidth: cacheSize,
+                  cacheHeight: cacheSize,
                   errorBuilder: (BuildContext context, Object error, StackTrace? stack) =>
                       _fallback(scheme),
                 )
@@ -96,6 +102,8 @@ class CoverArt extends StatelessWidget {
                   fit: BoxFit.cover,
                   width: size,
                   height: size,
+                  cacheWidth: cacheSize,
+                  cacheHeight: cacheSize,
                   errorBuilder: (BuildContext context, Object error, StackTrace? stack) =>
                       _fallback(scheme),
                   loadingBuilder: (BuildContext context, Widget child,
