@@ -1279,4 +1279,24 @@ void main() {
       expect(find.text('Coba lagi'), findsOneWidget);
     });
   });
+
+  group('Modul 11: TC-FEED (Salinan Jujur Beranda)', () {
+    testWidgets('TC-FEED-01: Sorotan tidak mengklaim Rilis baru dan tipe berbahasa Indonesia', (
+      WidgetTester tester,
+    ) async {
+      final FakeYouTubeMusicService ytService = FakeYouTubeMusicService(
+        trendingResult: <MusicItem>[kTestSong1],
+      );
+      final TestHarness harness = await TestHarness.create(customYt: ytService);
+      addTearDown(harness.dispose);
+
+      await tester.pumpWidget(harness.buildApp(const HomeScreen()));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Rilis baru'), findsNothing);
+      expect(find.text('Sorotan hari ini'), findsOneWidget);
+      // Tipe item ditampilkan sebagai label Indonesia, bukan string mentah.
+      expect(find.text('song'), findsNothing);
+    });
+  });
 }

@@ -641,7 +641,7 @@ class _FeaturedRelease extends StatelessWidget {
                       const SizedBox(width: kSpaceXs),
                       Expanded(
                         child: Text(
-                          'Rilis baru dari ${item.artist.isEmpty ? 'Sonora' : item.artist}',
+                          'Sorotan hari ini',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: context.texts.labelMedium,
@@ -651,7 +651,7 @@ class _FeaturedRelease extends StatelessWidget {
                   ),
                   const SizedBox(height: kSpaceSm),
                   Text(
-                    item.type.isEmpty ? 'Rilis baru' : item.type,
+                    typeLabelOf(item),
                     style: context.texts.labelSmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),

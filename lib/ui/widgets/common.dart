@@ -27,6 +27,16 @@ String formatDurationMs(int? ms) {
 /// Nama artis untuk sebuah item (dari kontrak [MusicItem.artist]).
 String artistOf(MusicItem item) => item.artist;
 
+/// Label jenis item dalam bahasa Indonesia untuk tampilan UI.
+String typeLabelOf(MusicItem item) => switch (item.type) {
+      'song' => 'Lagu',
+      'album' => 'Album',
+      'artist' => 'Artis',
+      'playlist' => 'Playlist',
+      'video' => 'Video',
+      _ => 'Musik',
+    };
+
 /// Subjudul ringkas untuk baris lagu.
 String subtitleOf(MusicItem item) {
   final String artist = item.artist;
