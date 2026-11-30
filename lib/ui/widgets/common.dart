@@ -192,17 +192,20 @@ class _PlayingWaveState extends State<PlayingWave>
   @override
   Widget build(BuildContext context) {
     const List<double> phases = <double>[0.0, 0.25, 0.5, 0.15];
-    return SizedBox(
-      width: widget.width,
-      height: widget.height,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (BuildContext context, Widget? _) => Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: <Widget>[
-            for (int i = 0; i < phases.length; i++)
-              _bar(_controller.value, phases[i]),
-          ],
+    return Semantics(
+      label: 'Sedang diputar',
+      child: SizedBox(
+        width: widget.width,
+        height: widget.height,
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (BuildContext context, Widget? _) => Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              for (int i = 0; i < phases.length; i++)
+                _bar(_controller.value, phases[i]),
+            ],
+          ),
         ),
       ),
     );
@@ -289,63 +292,70 @@ class SongRow extends StatelessWidget {
               ? Colors.white.withValues(alpha: 0.05)
               : Colors.black.withValues(alpha: 0.04))
           : Colors.transparent,
-      child: InkWell(
-        onTap: playable ? onPlay : null,
-        child: SizedBox(
-          height: 56,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: kSpaceLg),
-            child: Row(
-              children: <Widget>[
-                leading,
-                const SizedBox(width: kSpaceMd),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(
-                        item.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.texts.bodyLarge?.copyWith(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: active
-                              ? context.sonora.accentText
-                              : scheme.onSurface,
-                        ),
-                      ),
-                      if (subtitle.isNotEmpty)
+      child: Semantics(
+        container: true,
+        button: true,
+        excludeSemantics: true,
+        selected: active,
+        label: subtitle.isNotEmpty ? '${item.title}, $subtitle' : item.title,
+        child: InkWell(
+          onTap: playable ? onPlay : null,
+          child: SizedBox(
+            height: 56,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: kSpaceLg),
+              child: Row(
+                children: <Widget>[
+                  leading,
+                  const SizedBox(width: kSpaceMd),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
                         Text(
-                          subtitle,
+                          item.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: context.texts.bodySmall?.copyWith(
-                            fontSize: 12,
-                            color: scheme.onSurfaceVariant,
+                          style: context.texts.bodyLarge?.copyWith(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: active
+                                ? context.sonora.accentText
+                                : scheme.onSurface,
                           ),
                         ),
-                    ],
+                        if (subtitle.isNotEmpty)
+                          Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.texts.bodySmall?.copyWith(
+                              fontSize: 12,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                if (active)
-                  const Padding(
-                    padding: EdgeInsets.only(left: kSpaceSm),
-                    child: PlayingWave(),
-                  ),
-                if (trailing != null)
-                  trailing!
-                else if (onAddToQueue != null && playable)
-                  IconButton(
-                    tooltip: 'Tambahkan ke antrean',
-                    iconSize: 20,
-                    color: scheme.onSurfaceVariant,
-                    icon: const Icon(Icons.more_vert_rounded),
-                    onPressed: () => _showQueueMenu(context),
-                  ),
-              ],
+                  if (active)
+                    const Padding(
+                      padding: EdgeInsets.only(left: kSpaceSm),
+                      child: PlayingWave(),
+                    ),
+                  if (trailing != null)
+                    trailing!
+                  else if (onAddToQueue != null && playable)
+                    IconButton(
+                      tooltip: 'Tambahkan ke antrean',
+                      iconSize: 20,
+                      color: scheme.onSurfaceVariant,
+                      icon: const Icon(Icons.more_vert_rounded),
+                      onPressed: () => _showQueueMenu(context),
+                    ),
+                ],
+              ),
             ),
           ),
         ),

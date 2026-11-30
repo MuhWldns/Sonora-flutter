@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -31,6 +32,8 @@ import 'package:sonora_flutter/ui/screens/home.dart';
 import 'package:sonora_flutter/ui/screens/search.dart';
 import 'package:sonora_flutter/ui/screens/library.dart';
 import 'package:sonora_flutter/ui/screens/settings.dart';
+import 'package:sonora_flutter/ui/player/player_chrome.dart';
+import 'package:sonora_flutter/ui/widgets/common.dart';
 import 'package:sonora_flutter/ui/theme.dart';
 
 /// Implementasi tiruan pemutar audio murni in-memory tanpa platform channels.
@@ -1127,6 +1130,66 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, 'Hapus'));
       await tester.pumpAndSettle();
       expect(await harness.database.getRecentSearches(), isEmpty);
+    });
+  });
+
+  group('Modul 8: TC-A11Y (Semantik Aksesibilitas)', () {
+    testWidgets('TC-A11Y-01: Baris lagu mengekspos peran tombol dan judul', (
+      WidgetTester tester,
+    ) async {
+      final SemanticsHandle handle = tester.ensureSemantics();
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+
+      await tester.pumpWidget(
+        harness.buildApp(
+          SongRow(item: kTestSong1, onPlay: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final Finder row = find.bySemanticsLabel(RegExp('Song One, Artist A'));
+      expect(row, findsOneWidget);
+      final SemanticsNode node = tester.getSemantics(row);
+      expect(node.flagsCollection.isButton, isTrue);
+      expect(node.label, contains('Song One'));
+      handle.dispose();
+    });
+
+    testWidgets('TC-A11Y-02: Tombol putar dock mengekspos label Putar/Jeda', (
+      WidgetTester tester,
+    ) async {
+      final SemanticsHandle handle = tester.ensureSemantics();
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+      await harness.player.playQueue(<MusicItem>[kTestSong1]);
+
+      await tester.pumpWidget(harness.buildApp(const MiniPlayer()));
+      await tester.pumpAndSettle();
+
+      final Finder dockButton = find.descendant(
+        of: find.byType(MiniPlayer),
+        matching: find.bySemanticsLabel('Jeda'),
+      );
+      expect(dockButton, findsOneWidget);
+      handle.dispose();
+    });
+
+    testWidgets('TC-A11Y-03: PlayingWave berlabel Sedang diputar', (
+      WidgetTester tester,
+    ) async {
+      final SemanticsHandle handle = tester.ensureSemantics();
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+
+      await tester.pumpWidget(harness.buildApp(const PlayingWave()));
+      await tester.pump();
+
+      expect(
+        tester.getSemantics(find.byType(PlayingWave)),
+        matchesSemantics(label: 'Sedang diputar'),
+      );
+      handle.dispose();
     });
   });
 }

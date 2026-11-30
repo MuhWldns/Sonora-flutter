@@ -45,16 +45,20 @@ class MiniPlayer extends StatelessWidget {
                     top: 0,
                     left: 0,
                     right: 0,
-                    child: SizedBox(
-                      height: 2,
-                      child: FractionallySizedBox(
-                        alignment: Alignment.centerLeft,
-                        widthFactor: snap.progress.clamp(0.0, 1.0),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: context.scheme.primary,
-                            borderRadius: const BorderRadius.horizontal(
-                              right: Radius.circular(2),
+                    child: Semantics(
+                      label: 'Progres pemutaran',
+                      value: '${(snap.progress.clamp(0.0, 1.0) * 100).round()}%',
+                      child: SizedBox(
+                        height: 2,
+                        child: FractionallySizedBox(
+                          alignment: Alignment.centerLeft,
+                          widthFactor: snap.progress.clamp(0.0, 1.0),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: context.scheme.primary,
+                              borderRadius: const BorderRadius.horizontal(
+                                right: Radius.circular(2),
+                              ),
                             ),
                           ),
                         ),
@@ -128,19 +132,23 @@ class _DockPlayButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ColorScheme scheme = context.scheme;
-    return SizedBox(
-      width: 36,
-      height: 36,
-      child: Material(
-        color: scheme.onSurface,
-        shape: const CircleBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: player.togglePlay,
-          child: Icon(
-            snap.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-            size: 22,
-            color: scheme.surfaceContainerLowest,
+    return Semantics(
+      button: true,
+      label: snap.playing ? 'Jeda' : 'Putar',
+      child: SizedBox(
+        width: 36,
+        height: 36,
+        child: Material(
+          color: scheme.onSurface,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: player.togglePlay,
+            child: Icon(
+              snap.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+              size: 22,
+              color: scheme.surfaceContainerLowest,
+            ),
           ),
         ),
       ),
