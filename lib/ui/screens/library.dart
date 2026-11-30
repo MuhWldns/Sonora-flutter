@@ -297,6 +297,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ],
       ),
     );
+    name.dispose();
+    description.dispose();
     if (result == null || result.$1.isEmpty || !mounted) return;
     await db.createPlaylist(
       DateTime.now().microsecondsSinceEpoch.toString(),
@@ -790,7 +792,12 @@ class _StatsView extends StatelessWidget {
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: <Widget>[
-                                const Text('👑 ', style: TextStyle(fontSize: 12)),
+                                Icon(
+                                  Icons.workspace_premium_rounded,
+                                  size: 14,
+                                  color: scheme.primary,
+                                ),
+                                const SizedBox(width: kSpaceXs),
                                 Text(
                                   '#1 Teratas',
                                   style: context.texts.labelSmall?.copyWith(
@@ -988,7 +995,11 @@ class _StatsView extends StatelessWidget {
                                       color: scheme.primary,
                                       shape: BoxShape.circle,
                                     ),
-                                    child: const Text('👑', style: TextStyle(fontSize: 10)),
+                                    child: Icon(
+                                      Icons.workspace_premium_rounded,
+                                      size: 12,
+                                      color: scheme.onPrimary,
+                                    ),
                                   ),
                               ],
                             ),
@@ -1383,7 +1394,10 @@ class _PlaylistDetailState extends State<PlaylistDetailScreen> {
     if (db == null) return;
     final playlists = await db.getPlaylists();
     if (!mounted) return;
-    final row = playlists.firstWhere((entry) => entry['id'] == widget.id);
+    final Map<String, Object?>? row = playlists
+        .where((entry) => entry['id'] == widget.id)
+        .firstOrNull;
+    if (row == null) return;
     final name = TextEditingController(
       text: row['name'] as String? ?? widget.name,
     );
@@ -1462,6 +1476,9 @@ class _PlaylistDetailState extends State<PlaylistDetailScreen> {
       );
       if (mounted) setState(() {});
     }
+    name.dispose();
+    description.dispose();
+    artworkUrl.dispose();
   }
 
   @override

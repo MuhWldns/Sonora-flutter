@@ -29,8 +29,8 @@ class PlayerActions {
 
   void play(MusicItem item) => unawaited(_player.playItem(item));
 
-  void playQueue(List<MusicItem> items, {int startIndex = 0}) =>
-      unawaited(_player.playQueue(items, startIndex: startIndex));
+  void playQueue(List<MusicItem> items, {int startIndex = 0, bool shuffle = false}) =>
+      unawaited(_player.playQueue(items, startIndex: startIndex, shuffle: shuffle));
 
   /// Memutar daftar mulai [index] sehingga antrean langsung berisi lagu-lagu
   /// berikutnya. Item koleksi (playlist/album) tetap dibuka di halaman Browse.

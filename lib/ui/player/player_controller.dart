@@ -189,10 +189,19 @@ class PlayerController extends ChangeNotifier {
   Future<void> playItem(MusicItem item) => playQueue(<MusicItem>[item]);
 
   /// Memutar daftar item apa adanya (mis. album/playlist), mulai [startIndex].
-  Future<void> playQueue(List<MusicItem> items, {int startIndex = 0}) async {
+  /// [shuffle] bila true mengaktifkan mode acak sebelum memutar.
+  Future<void> playQueue(
+    List<MusicItem> items, {
+    int startIndex = 0,
+    bool shuffle = false,
+  }) async {
     final List<MusicItem> playable =
         items.where((MusicItem item) => item.isPlayable).toList(growable: false);
     if (playable.isEmpty) return;
+    if (shuffle && !_shuffle) {
+      _shuffle = true;
+      unawaited(_handler.setShuffleMode(AudioServiceShuffleMode.all));
+    }
     final int generation = ++_generation;
     final int index = startIndex.clamp(0, playable.length - 1);
     _publish(PlayerSnapshot(

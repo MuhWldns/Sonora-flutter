@@ -314,6 +314,7 @@ class _BrowseHeader extends StatelessWidget {
                           : () => actions.playQueue(
                               playable,
                               startIndex: Random().nextInt(playable.length),
+                              shuffle: true,
                             ),
                       icon: const Icon(Icons.shuffle_rounded),
                       label: const Text('Acak'),

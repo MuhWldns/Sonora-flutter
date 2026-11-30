@@ -1349,4 +1349,53 @@ void main() {
       expect(db.getPlaylistsCalls, afterFirst);
     });
   });
+
+  group('Modul 14: TC-PLATFORM (Kepatuhan Platform & Polish)', () {
+    testWidgets('TC-PLATFORM-01: Tombol Acak Browse mengaktifkan mode acak', (
+      WidgetTester tester,
+    ) async {
+      final FakeYouTubeMusicService ytService = FakeYouTubeMusicService(
+        browseResult: <MusicSection>[
+          const MusicSection(
+            title: 'Album Akustik',
+            items: <MusicItem>[kTestSong1, kTestSong2],
+          ),
+        ],
+      );
+      final TestHarness harness = await TestHarness.create(customYt: ytService);
+      addTearDown(harness.dispose);
+
+      await tester.pumpWidget(
+        harness.buildApp(
+          const BrowseScreen(browseId: 'VLPL_X', title: 'Album Akustik'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Acak'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(harness.player.snapshot.shuffle, isTrue);
+    });
+
+    testWidgets('TC-PLATFORM-02: Statistik tidak memakai emoji mahkota', (
+      WidgetTester tester,
+    ) async {
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+      await harness.database.recordListeningLog(
+        item: kTestSong1,
+        listenedSeconds: 60,
+        durationSeconds: 225,
+      );
+
+      await tester.pumpWidget(harness.buildApp(const LibraryScreen()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Statistik'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('👑'), findsNothing);
+    });
+  });
 }

@@ -266,7 +266,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           // menyembunyikan efeknya (assert debug Flutter).
                           child: Material(
                             color: Colors.transparent,
-                            child: SwitchListTile.adaptive(
+                            child: SwitchListTile(
                               value: _addonEnabled,
                               onChanged: _saving ? null : _onToggleAddon,
                               activeTrackColor: scheme.primary,
@@ -492,7 +492,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: kSpaceXl),
                   Text(
-                    'Direct Stream YouTube (Bitrate Tertinggi) • Mode Mandiri',
+                    'Direct Stream YouTube (${switch (scope.settings.audioQuality) {
+                      AudioQuality.best => 'Bitrate Tertinggi',
+                      AudioQuality.auto => 'Otomatis',
+                      AudioQuality.hemat => 'Hemat',
+                    }}) • ${scope.settings.isConfigured ? 'Proxy Aktif' : 'Mode Mandiri'}',
                     style: context.texts.bodySmall
                         ?.copyWith(color: scheme.onSurfaceVariant),
                     textAlign: TextAlign.center,
@@ -636,7 +640,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           child: Material(
             color: Colors.transparent,
-            child: SwitchListTile.adaptive(
+            child: SwitchListTile(
               value: settings.autoplayEnabled,
               onChanged: (bool value) {
                 _applySetting(() => settings.setAutoplayEnabled(value));
@@ -677,7 +681,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             child: Material(
               color: Colors.transparent,
-              child: SwitchListTile.adaptive(
+              child: SwitchListTile(
                 value: settings.equalizerEnabled,
                 onChanged: (bool value) {
                   unawaited(equalizer.setEnabled(value));
