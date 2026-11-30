@@ -212,15 +212,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
   };
 
   List<MusicItem> get _visible {
+    final List<MusicItem> items;
     switch (_filter) {
       case 'Album':
-        return _savedAlbums;
+        items = List<MusicItem>.of(_savedAlbums);
       case 'Artis':
-        return _savedArtists;
+        items = List<MusicItem>.of(_savedArtists);
       case 'Playlist':
       default:
-        return <MusicItem>[
-          for (final row in _playlists)
+        final List<Map<String, Object?>> rows =
+            List<Map<String, Object?>>.of(_playlists);
+        switch (_sort) {
+          case _LibrarySort.recent:
+            rows.sort((a, b) => _ts(b['updated_at']).compareTo(_ts(a['updated_at'])));
+          case _LibrarySort.added:
+            rows.sort((a, b) => _ts(b['created_at']).compareTo(_ts(a['created_at'])));
+          case _LibrarySort.alphabet:
+          case _LibrarySort.creator:
+            rows.sort((a, b) => _name(a).toLowerCase().compareTo(_name(b).toLowerCase()));
+        }
+        items = <MusicItem>[
+          for (final row in rows)
             MusicItem(
               type: 'playlist',
               title: row['name'] as String? ?? 'Playlist',
@@ -231,7 +243,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
         ];
     }
+    // Koleksi tersimpan (album/artis) hanya memiliki judul; urutkan menurut
+    // abjad bila diminta, selain itu pertahankan urutan penambahan.
+    if (_filter != 'Playlist' && _sort == _LibrarySort.alphabet) {
+      items.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+    }
+    return items;
   }
+
+  static int _ts(Object? value) => value is int ? value : 0;
+  static String _name(Map<String, Object?> row) => row['name'] as String? ?? '';
 
   Future<void> _createPlaylist() async {
     final db = SonoraScope.of(context).database;
@@ -374,11 +395,23 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     if (!isStats) ...<Widget>[
                       IconButton(
                         onPressed: () async {
-                          final q = await showSearch<String?>(
+                          final String? id = await showSearch<String?>(
                             context: context,
                             delegate: _PlaylistSearchDelegate(_playlists),
                           );
-                          if (q != null) setState(() {});
+                          if (id == null || !context.mounted) return;
+                          final Map<String, Object?>? row = _playlists
+                              .where((r) => r['id'] == id)
+                              .firstOrNull;
+                          if (row == null) return;
+                          Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => PlaylistDetailScreen(
+                                id: id,
+                                name: row['name'] as String? ?? 'Playlist',
+                              ),
+                            ),
+                          );
                         },
                         icon: const Icon(Icons.search_rounded),
                       ),
@@ -1086,6 +1119,7 @@ class _PlaylistSearchDelegate extends SearchDelegate<String?> {
             (row) => ListTile(
               title: Text(row['name'] as String? ?? ''),
               subtitle: Text('${row['track_count'] ?? 0} lagu'),
+              onTap: () => close(context, row['id'] as String?),
             ),
           )
           .toList(),

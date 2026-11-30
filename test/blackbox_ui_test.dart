@@ -462,16 +462,18 @@ class TestHarness {
   }
 
   Widget buildApp(Widget child) {
-    return MaterialApp(
-      theme: buildSonoraTheme(Brightness.dark, useGoogleFonts: false),
-      home: SonoraScope(
-        settings: settings,
-        api: api,
-        ytService: ytService,
-        player: player,
-        tabs: tabs,
-        database: database,
-        child: Scaffold(body: child),
+    // SonoraScope membungkus MaterialApp (seperti produksi di sonora_app.dart)
+    // agar rute yang di-push tetap mewarisi dependensi.
+    return SonoraScope(
+      settings: settings,
+      api: api,
+      ytService: ytService,
+      player: player,
+      tabs: tabs,
+      database: database,
+      child: MaterialApp(
+        theme: buildSonoraTheme(Brightness.dark, useGoogleFonts: false),
+        home: Scaffold(body: child),
       ),
     );
   }
@@ -1190,6 +1192,55 @@ void main() {
         matchesSemantics(label: 'Sedang diputar'),
       );
       handle.dispose();
+    });
+  });
+
+  group('Modul 9: TC-SORT (Urutkan & Cari Koleksi)', () {
+    testWidgets('TC-SORT-01: Urutan Abjad mengurutkan playlist menurut nama', (
+      WidgetTester tester,
+    ) async {
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+      await harness.database.createPlaylist('pz', 'Zebra');
+      await harness.database.createPlaylist('pa', 'Apel');
+      await harness.database.createPlaylist('pm', 'Mangga');
+
+      await tester.pumpWidget(harness.buildApp(const LibraryScreen()));
+      await tester.pumpAndSettle();
+
+      // Buka sheet urutkan dan pilih Abjad.
+      await tester.tap(find.widgetWithText(TextButton, 'Terakhir'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Abjad'));
+      await tester.pumpAndSettle();
+
+      final List<String> titles = tester
+          .widgetList<ListTile>(find.byType(ListTile))
+          .map((ListTile t) => (t.title as Text).data ?? '')
+          .where((String s) => s.isNotEmpty)
+          .toList();
+      expect(titles, <String>['Apel', 'Mangga', 'Zebra']);
+    });
+
+    testWidgets('TC-SORT-02: Hasil cari playlist dapat diketuk dan membuka detail', (
+      WidgetTester tester,
+    ) async {
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+      await harness.database.createPlaylist('pc', 'Kopi Senja');
+
+      await tester.pumpWidget(harness.buildApp(const LibraryScreen()));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.search_rounded));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Kopi');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Kopi Senja'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PlaylistDetailScreen), findsOneWidget);
     });
   });
 }
