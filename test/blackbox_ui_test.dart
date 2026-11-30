@@ -1243,4 +1243,40 @@ void main() {
       expect(find.byType(PlaylistDetailScreen), findsOneWidget);
     });
   });
+
+  group('Modul 10: TC-DOCK (Target Sentuh & Retry Dock)', () {
+    testWidgets('TC-DOCK-01: Tombol putar dock memiliki area sentuh >= 48dp', (
+      WidgetTester tester,
+    ) async {
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+      await harness.player.playQueue(<MusicItem>[kTestSong1]);
+
+      await tester.pumpWidget(harness.buildApp(const MiniPlayer()));
+      await tester.pumpAndSettle();
+
+      final Finder button = find.descendant(
+        of: find.byType(MiniPlayer),
+        matching: find.bySemanticsLabel(RegExp('Putar|Jeda')),
+      );
+      final Size size = tester.getSize(button);
+      expect(size.width, greaterThanOrEqualTo(48));
+      expect(size.height, greaterThanOrEqualTo(48));
+    });
+
+    testWidgets('TC-DOCK-02: Galat pemutaran menampilkan aksi Coba lagi', (
+      WidgetTester tester,
+    ) async {
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+      await harness.player.playQueue(<MusicItem>[kTestSong1]);
+      harness.handler.error.value = 'Gagal memuat audio.';
+      await tester.pump();
+
+      await tester.pumpWidget(harness.buildApp(const MiniPlayer()));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Coba lagi'), findsOneWidget);
+    });
+  });
 }

@@ -74,7 +74,7 @@ class MiniPlayer extends StatelessWidget {
                       onTap: () => openFullPlayer(context),
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(
-                          kSpaceSm, kSpaceSm + 2, kSpaceSm, kSpaceSm,
+                          kSpaceSm, kSpaceSm, kSpaceSm, kSpaceSm,
                         ),
                         child: Row(
                           children: <Widget>[
@@ -92,17 +92,30 @@ class MiniPlayer extends StatelessWidget {
                                     style: context.texts.bodyMedium
                                         ?.copyWith(fontWeight: FontWeight.w600),
                                   ),
-                                  Text(
-                                    snap.error ?? track.artist,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: context.texts.bodySmall?.copyWith(
-                                      fontSize: 12,
-                                      color: snap.error != null
-                                          ? context.scheme.error
-                                          : context.scheme.onSurfaceVariant,
+                                  if (snap.error != null)
+                                    InkWell(
+                                      onTap: () => player.playAt(snap.index),
+                                      child: Text(
+                                        'Coba lagi',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: context.texts.bodySmall?.copyWith(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: context.scheme.error,
+                                        ),
+                                      ),
+                                    )
+                                  else
+                                    Text(
+                                      track.artist,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: context.texts.bodySmall?.copyWith(
+                                        fontSize: 12,
+                                        color: context.scheme.onSurfaceVariant,
+                                      ),
                                     ),
-                                  ),
                                 ],
                               ),
                             ),
@@ -136,18 +149,24 @@ class _DockPlayButton extends StatelessWidget {
       button: true,
       label: snap.playing ? 'Jeda' : 'Putar',
       child: SizedBox(
-        width: 36,
-        height: 36,
-        child: Material(
-          color: scheme.onSurface,
-          shape: const CircleBorder(),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: player.togglePlay,
-            child: Icon(
-              snap.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-              size: 22,
-              color: scheme.surfaceContainerLowest,
+        width: kTouchTarget,
+        height: kTouchTarget,
+        child: Center(
+          child: SizedBox(
+            width: 36,
+            height: 36,
+            child: Material(
+              color: scheme.onSurface,
+              shape: const CircleBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: player.togglePlay,
+                child: Icon(
+                  snap.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  size: 22,
+                  color: scheme.surfaceContainerLowest,
+                ),
+              ),
             ),
           ),
         ),
