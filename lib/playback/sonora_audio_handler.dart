@@ -104,6 +104,9 @@ class SonoraAudioHandler extends BaseAudioHandler
 
   bool _disposed = false;
 
+  /// The repeat mode last requested by the UI, republished on playbackState.
+  AudioServiceRepeatMode _repeatMode = AudioServiceRepeatMode.none;
+
   /// The most recent position reported by the player.
   @override
   Duration get position => _player.position;
@@ -607,7 +610,7 @@ class SonoraAudioHandler extends BaseAudioHandler
         // notifier and reflected on the controls instead.
         errorCode: inError ? 1 : null,
         errorMessage: message,
-        repeatMode: playbackState.value.repeatMode,
+        repeatMode: _repeatMode,
         shuffleMode: _player.shuffleModeEnabled
             ? AudioServiceShuffleMode.all
             : AudioServiceShuffleMode.none,
@@ -702,6 +705,27 @@ class SonoraAudioHandler extends BaseAudioHandler
       return 'Gagal memuat audio. Periksa koneksi internet Anda.';
     }
     return message.isNotEmpty ? message : 'Gagal memutar lagu (Error $code)';
+  }
+
+  @override
+  Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
+    if (_disposed) return;
+    await _player.setShuffleModeEnabled(
+      shuffleMode == AudioServiceShuffleMode.all,
+    );
+    _publishPlaybackState();
+  }
+
+  @override
+  Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) async {
+    if (_disposed) return;
+    _repeatMode = repeatMode;
+    await _player.setLoopMode(switch (repeatMode) {
+      AudioServiceRepeatMode.none => LoopMode.off,
+      AudioServiceRepeatMode.one => LoopMode.one,
+      AudioServiceRepeatMode.all || AudioServiceRepeatMode.group => LoopMode.all,
+    });
+    _publishPlaybackState();
   }
 
   @override
