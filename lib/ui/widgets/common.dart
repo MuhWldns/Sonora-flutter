@@ -304,77 +304,93 @@ class SongRow extends StatelessWidget {
                 child: cover,
               )
             : cover);
+    final Widget trailingButton = trailing != null
+        ? trailing!
+        : (onAddToQueue != null && playable
+            ? Semantics(
+                button: true,
+                label: 'Tambahkan ke antrean',
+                child: IconButton(
+                  tooltip: 'Tambahkan ke antrean',
+                  iconSize: 20,
+                  color: scheme.onSurfaceVariant,
+                  icon: const Icon(Icons.more_vert_rounded),
+                  onPressed: () => _showQueueMenu(context),
+                ),
+              )
+            : const SizedBox.shrink());
     return Material(
       color: active
           ? (dark
               ? Colors.white.withValues(alpha: 0.05)
               : Colors.black.withValues(alpha: 0.04))
           : Colors.transparent,
-      child: Semantics(
-        container: true,
-        button: true,
-        excludeSemantics: true,
-        selected: active,
-        label: subtitle.isNotEmpty ? '${item.title}, $subtitle' : item.title,
-        child: InkWell(
-          onTap: playable ? onPlay : null,
-          child: SizedBox(
-            height: 56,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: kSpaceLg),
-              child: Row(
-                children: <Widget>[
-                  leading,
-                  const SizedBox(width: kSpaceMd),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
+      child: SizedBox(
+        height: 56,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: kSpaceLg),
+          child: Row(
+            children: <Widget>[
+              // Area putar berlabel semantik; tombol trailing di luar wadah
+              // ini agar tetap punya node semantik sendiri untuk TalkBack.
+              Expanded(
+                child: Semantics(
+                  container: true,
+                  button: true,
+                  excludeSemantics: true,
+                  selected: active,
+                  label: subtitle.isNotEmpty
+                      ? '${item.title}, $subtitle'
+                      : item.title,
+                  child: InkWell(
+                    onTap: playable ? onPlay : null,
+                    child: Row(
                       children: <Widget>[
-                        Text(
-                          item.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.texts.bodyLarge?.copyWith(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                            color: active
-                                ? context.sonora.accentText
-                                : scheme.onSurface,
+                        leading,
+                        const SizedBox(width: kSpaceMd),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Text(
+                                item.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: context.texts.bodyLarge?.copyWith(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  color: active
+                                      ? context.sonora.accentText
+                                      : scheme.onSurface,
+                                ),
+                              ),
+                              if (subtitle.isNotEmpty)
+                                Text(
+                                  subtitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.texts.bodySmall?.copyWith(
+                                    fontSize: 12,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
-                        if (subtitle.isNotEmpty)
-                          Text(
-                            subtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: context.texts.bodySmall?.copyWith(
-                              fontSize: 12,
-                              color: scheme.onSurfaceVariant,
-                            ),
+                        if (active)
+                          const Padding(
+                            padding: EdgeInsets.only(left: kSpaceSm),
+                            child: PlayingWave(),
                           ),
                       ],
                     ),
                   ),
-                  if (active)
-                    const Padding(
-                      padding: EdgeInsets.only(left: kSpaceSm),
-                      child: PlayingWave(),
-                    ),
-                  if (trailing != null)
-                    trailing!
-                  else if (onAddToQueue != null && playable)
-                    IconButton(
-                      tooltip: 'Tambahkan ke antrean',
-                      iconSize: 20,
-                      color: scheme.onSurfaceVariant,
-                      icon: const Icon(Icons.more_vert_rounded),
-                      onPressed: () => _showQueueMenu(context),
-                    ),
-                ],
+                ),
               ),
-            ),
+              trailingButton,
+            ],
           ),
         ),
       ),
@@ -816,6 +832,10 @@ class LoadingState extends StatelessWidget {
   }
 }
 
+/// Penanda snackbar aksi (mis. "Urungkan") yang sedang tayang, agar pesan
+/// singkat berikutnya tidak menghapus affordance undo sebelum waktunya.
+bool _actionSnackVisible = false;
+
 /// Menampilkan pesan singkat yang konsisten di seluruh aplikasi.
 /// [actionLabel] dan [onAction] bila keduanya diisi menambahkan tombol aksi
 /// (mis. "Urungkan") pada snackbar.
@@ -830,26 +850,34 @@ void showSonoraSnack(
   final ColorScheme scheme = context.scheme;
   final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
   final bool hasAction = actionLabel != null && onAction != null;
-  messenger
-    ..clearSnackBars()
-    ..showSnackBar(
-      SnackBar(
-        content: Row(
-          children: <Widget>[
-            Icon(
-              success ? Icons.check_circle_rounded : Icons.info_outline_rounded,
-              color: success ? sonora.success : scheme.onInverseSurface,
-              size: 20,
-            ),
-            const SizedBox(width: kSpaceMd),
-            Expanded(child: Text(message)),
-          ],
-        ),
-        action: hasAction
-            ? SnackBarAction(label: actionLabel, onPressed: onAction)
-            : null,
+  // Jangan hapus snackbar aksi yang masih terlihat agar affordance undo
+  // tidak lenyap oleh pesan singkat berikutnya.
+  if (!_actionSnackVisible) {
+    messenger.clearSnackBars();
+  }
+  if (hasAction) _actionSnackVisible = true;
+  final ScaffoldFeatureController<SnackBar, SnackBarClosedReason> controller =
+      messenger.showSnackBar(
+    SnackBar(
+      content: Row(
+        children: <Widget>[
+          Icon(
+            success ? Icons.check_circle_rounded : Icons.info_outline_rounded,
+            color: success ? sonora.success : scheme.onInverseSurface,
+            size: 20,
+          ),
+          const SizedBox(width: kSpaceMd),
+          Expanded(child: Text(message)),
+        ],
       ),
-    );
+      action: hasAction
+          ? SnackBarAction(label: actionLabel, onPressed: onAction)
+          : null,
+    ),
+  );
+  if (hasAction) {
+    controller.closed.whenComplete(() => _actionSnackVisible = false);
+  }
 }
 
 /// Dialog konfirmasi untuk aksi destruktif. Mengembalikan `true` bila pengguna

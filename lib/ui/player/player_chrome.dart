@@ -151,16 +151,19 @@ class _DockPlayButton extends StatelessWidget {
       child: SizedBox(
         width: kTouchTarget,
         height: kTouchTarget,
-        child: Center(
-          child: SizedBox(
-            width: 36,
-            height: 36,
-            child: Material(
-              color: scheme.onSurface,
-              shape: const CircleBorder(),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: player.togglePlay,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: player.togglePlay,
+            customBorder: const CircleBorder(),
+            child: Center(
+              child: Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: scheme.onSurface,
+                  shape: BoxShape.circle,
+                ),
                 child: Icon(
                   snap.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
                   size: 22,

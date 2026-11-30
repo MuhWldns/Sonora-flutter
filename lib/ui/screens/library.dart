@@ -1211,6 +1211,8 @@ class _LibraryListItem extends StatelessWidget {
               ],
             ),
           );
+          name.dispose();
+          bio.dispose();
           if (result != null) {
             await db.updatePlaylist(
               item.playlistId!,
@@ -1578,6 +1580,7 @@ class _PlaylistDetailState extends State<PlaylistDetailScreen> {
                           : () => PlayerActions.of(context).playQueue(
                                 tracks,
                                 startIndex: Random().nextInt(tracks.length),
+                                shuffle: true,
                               ),
                       icon: const Icon(Icons.shuffle_rounded),
                       label: const Text('Acak'),

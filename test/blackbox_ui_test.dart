@@ -1398,4 +1398,75 @@ void main() {
       expect(find.textContaining('👑'), findsNothing);
     });
   });
+
+  group('Modul 15: TC-FIX (Perbaikan Ulasan Akhir)', () {
+    testWidgets('TC-FIX-01: Tombol trailing baris lagu tetap terjangkau TalkBack', (
+      WidgetTester tester,
+    ) async {
+      final SemanticsHandle handle = tester.ensureSemantics();
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+
+      await tester.pumpWidget(
+        harness.buildApp(
+          SongRow(
+            item: kTestSong1,
+            onPlay: () {},
+            onAddToQueue: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tombol "Tambahkan ke antrean" harus punya node semantik sendiri.
+      expect(find.bySemanticsLabel('Tambahkan ke antrean'), findsOneWidget);
+      handle.dispose();
+    });
+
+    testWidgets('TC-FIX-02: Acak PlaylistDetail mengaktifkan mode acak', (
+      WidgetTester tester,
+    ) async {
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+      await harness.database.createPlaylist('pf', 'Playlist Acak');
+      await harness.database.addToPlaylist('pf', kTestSong1);
+      await harness.database.addToPlaylist('pf', kTestSong2);
+
+      await tester.pumpWidget(
+        harness.buildApp(
+          const PlaylistDetailScreen(id: 'pf', name: 'Playlist Acak'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Acak'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(harness.player.snapshot.shuffle, isTrue);
+    });
+
+    testWidgets('TC-FIX-03: Ketuk tepi tombol putar dock mengubah pemutaran, bukan membuka pemutar penuh', (
+      WidgetTester tester,
+    ) async {
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+      await harness.player.playQueue(<MusicItem>[kTestSong1]);
+
+      await tester.pumpWidget(harness.buildApp(const MiniPlayer()));
+      await tester.pumpAndSettle();
+
+      final Finder button = find.descendant(
+        of: find.byType(MiniPlayer),
+        matching: find.bySemanticsLabel(RegExp('Putar|Jeda')),
+      );
+      final Rect rect = tester.getRect(button);
+      // Ketuk di tepi kiri area 48dp (di luar lingkaran visual 36dp).
+      await tester.tapAt(Offset(rect.left + 2, rect.center.dy));
+      await tester.pumpAndSettle();
+
+      expect(harness.player.snapshot.playing, isFalse);
+      expect(find.byType(FullPlayer), findsNothing);
+    });
+  });
 }
