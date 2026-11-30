@@ -171,6 +171,12 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Future<void> _clearHistory() async {
+    final bool confirmed = await showSonoraConfirm(
+      context,
+      title: 'Hapus riwayat pencarian?',
+      message: 'Seluruh riwayat pencarian akan dihapus dari perangkat.',
+    );
+    if (!confirmed || !mounted) return;
     final LocalDatabase? db = SonoraScope.of(context).database;
     await db?.clearSearchHistory();
     await _refreshHistory();

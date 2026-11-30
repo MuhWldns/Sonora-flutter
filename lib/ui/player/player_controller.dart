@@ -365,6 +365,47 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
+  /// Menyisipkan kembali [track] pada [index] (dipakai aksi "Urungkan" setelah
+  /// lagu dihapus dari antrean). Lagu aktif tetap diputar tanpa mengulang.
+  Future<void> insertTrack(int index, PlayerTrack track) async {
+    if (track.videoId.isEmpty) return;
+    await _serialize(() async {
+      final List<MusicItem> items = _snapshot.queue
+          .map(
+            (PlayerTrack t) => MusicItem(
+              type: 'song',
+              title: t.title,
+              artist: t.artist,
+              thumbnail: t.thumbnail,
+              videoId: t.videoId,
+              duration: _formatDuration(t.duration),
+            ),
+          )
+          .toList();
+      final int insertAt = index.clamp(0, items.length);
+      items.insert(
+        insertAt,
+        MusicItem(
+          type: 'song',
+          title: track.title,
+          artist: track.artist,
+          thumbnail: track.thumbnail,
+          videoId: track.videoId,
+          duration: _formatDuration(track.duration),
+        ),
+      );
+      final String? activeId = _snapshot.current?.videoId;
+      final int target = activeId == null
+          ? 0
+          : items.indexWhere((MusicItem entry) => entry.videoId == activeId);
+      try {
+        await _handler.playItems(items, startIndex: target < 0 ? 0 : target);
+      } catch (error) {
+        _setError(_message(error));
+      }
+    });
+  }
+
   Future<void> moveItem(int from, int to) async {
     if (from == to) return;
     if (from < 0 || to < 0 || from >= _snapshot.queue.length) return;

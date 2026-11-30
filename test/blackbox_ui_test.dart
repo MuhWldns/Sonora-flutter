@@ -29,6 +29,7 @@ import 'package:sonora_flutter/ui/player/player_controller.dart';
 import 'package:sonora_flutter/ui/screens/browse.dart';
 import 'package:sonora_flutter/ui/screens/home.dart';
 import 'package:sonora_flutter/ui/screens/search.dart';
+import 'package:sonora_flutter/ui/screens/library.dart';
 import 'package:sonora_flutter/ui/screens/settings.dart';
 import 'package:sonora_flutter/ui/theme.dart';
 
@@ -63,7 +64,20 @@ class FakeSonoraAudioHandler extends BaseAudioHandler
   Future<void> moveQueueItem(int from, int to) async {}
 
   @override
-  Future<void> removeQueueItemAt(int index) async {}
+  Future<void> removeQueueItemAt(int index) async {
+    final List<MediaItem> q = List<MediaItem>.of(queue.value);
+    if (index < 0 || index >= q.length) return;
+    q.removeAt(index);
+    queue.add(List<MediaItem>.unmodifiable(q));
+    final int cur = playbackState.value.queueIndex ?? 0;
+    if (q.isEmpty) {
+      mediaItem.add(null);
+    } else {
+      final int next = cur.clamp(0, q.length - 1);
+      mediaItem.add(q[next]);
+      playbackState.add(playbackState.value.copyWith(queueIndex: next));
+    }
+  }
 
   @override
   Future<void> playItems(List<MusicItem> items, {int startIndex = 0}) async {
@@ -274,6 +288,33 @@ class FakeLocalDatabase extends Fake implements LocalDatabase {
   @override
   Future<List<MusicItem>> getPlaylistTracks(String playlistId) async {
     return playlistTracks[playlistId] ?? <MusicItem>[];
+  }
+
+  @override
+  Future<void> deletePlaylist(String playlistId) async {
+    playlists.removeWhere((Map<String, Object?> p) => p['id'] == playlistId);
+    playlistTracks.remove(playlistId);
+  }
+
+  @override
+  Future<void> updatePlaylist(
+    String playlistId, {
+    String? name,
+    String? description,
+    String? artworkUrl,
+    String? artworkPath,
+  }) async {
+    for (final Map<String, Object?> p in playlists) {
+      if (p['id'] == playlistId) {
+        if (name != null) p['name'] = name;
+        if (description != null) p['description'] = description;
+      }
+    }
+  }
+
+  @override
+  Future<List<MusicItem>> getSavedCollections(String type) async {
+    return const <MusicItem>[];
   }
 
   @override
@@ -762,6 +803,9 @@ void main() {
 
       await tester.tap(find.widgetWithText(TextButton, 'Hapus'));
       await tester.pumpAndSettle();
+      // Konfirmasi dahulu sebelum riwayat dibersihkan.
+      await tester.tap(find.widgetWithText(FilledButton, 'Hapus'));
+      await tester.pumpAndSettle();
 
       expect(find.text('Riwayat pencarian'), findsNothing);
       expect(await harness.database.getRecentSearches(), isEmpty);
@@ -1003,6 +1047,86 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(ytService.trendingCalls, 2);
+    });
+  });
+
+  group('Modul 7: TC-UX (Perlindungan Aksi Destruktif & Undo)', () {
+    testWidgets('TC-UX-01: Hapus playlist meminta konfirmasi dan Batal membatalkan', (
+      WidgetTester tester,
+    ) async {
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+      await harness.database.createPlaylist('p_del', 'Playlist Kenangan');
+
+      await tester.pumpWidget(harness.buildApp(const LibraryScreen()));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(PopupMenuButton<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Hapus playlist'));
+      await tester.pumpAndSettle();
+
+      // Dialog konfirmasi muncul; playlist belum dihapus.
+      expect(find.text('Hapus playlist?'), findsOneWidget);
+      expect(await harness.database.getPlaylists(), hasLength(1));
+
+      await tester.tap(find.widgetWithText(TextButton, 'Batal'));
+      await tester.pumpAndSettle();
+      expect(await harness.database.getPlaylists(), hasLength(1));
+    });
+
+    testWidgets('TC-UX-02: Konfirmasi Hapus menghapus playlist dari database', (
+      WidgetTester tester,
+    ) async {
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+      await harness.database.createPlaylist('p_del2', 'Playlist Sementara');
+
+      await tester.pumpWidget(harness.buildApp(const LibraryScreen()));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(PopupMenuButton<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Hapus playlist'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Hapus'));
+      await tester.pumpAndSettle();
+
+      expect(await harness.database.getPlaylists(), isEmpty);
+    });
+
+    testWidgets('TC-UX-03: insertTrack mengembalikan lagu ke antrean pada indeks semula', (
+      WidgetTester tester,
+    ) async {
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+      await harness.player.playQueue(<MusicItem>[kTestSong1, kTestSong2]);
+      await harness.player.removeAt(1);
+      expect(harness.player.snapshot.queue, hasLength(1));
+
+      await harness.player.insertTrack(1, PlayerTrack.fromMusicItem(kTestSong2));
+      expect(harness.player.snapshot.queue, hasLength(2));
+      expect(harness.player.snapshot.queue[1].videoId, kTestSong2.videoId);
+    });
+
+    testWidgets('TC-UX-04: Hapus riwayat pencarian meminta konfirmasi dahulu', (
+      WidgetTester tester,
+    ) async {
+      final TestHarness harness = await TestHarness.create();
+      addTearDown(harness.dispose);
+      await harness.database.recordSearch('dangdut koplo');
+
+      await tester.pumpWidget(harness.buildApp(const SearchScreen()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Hapus'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Hapus riwayat pencarian?'), findsOneWidget);
+      expect(await harness.database.getRecentSearches(), hasLength(1));
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Hapus'));
+      await tester.pumpAndSettle();
+      expect(await harness.database.getRecentSearches(), isEmpty);
     });
   });
 }

@@ -789,10 +789,19 @@ class LoadingState extends StatelessWidget {
 }
 
 /// Menampilkan pesan singkat yang konsisten di seluruh aplikasi.
-void showSonoraSnack(BuildContext context, String message, {bool success = false}) {
+/// [actionLabel] dan [onAction] bila keduanya diisi menambahkan tombol aksi
+/// (mis. "Urungkan") pada snackbar.
+void showSonoraSnack(
+  BuildContext context,
+  String message, {
+  bool success = false,
+  String? actionLabel,
+  VoidCallback? onAction,
+}) {
   final SonoraColors sonora = context.sonora;
   final ColorScheme scheme = context.scheme;
   final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+  final bool hasAction = actionLabel != null && onAction != null;
   messenger
     ..clearSnackBars()
     ..showSnackBar(
@@ -808,8 +817,39 @@ void showSonoraSnack(BuildContext context, String message, {bool success = false
             Expanded(child: Text(message)),
           ],
         ),
+        action: hasAction
+            ? SnackBarAction(label: actionLabel, onPressed: onAction)
+            : null,
       ),
     );
+}
+
+/// Dialog konfirmasi untuk aksi destruktif. Mengembalikan `true` bila pengguna
+/// menekan tombol [confirmLabel] (default "Hapus"); `false`/null bila batal.
+Future<bool> showSonoraConfirm(
+  BuildContext context, {
+  required String title,
+  required String message,
+  String confirmLabel = 'Hapus',
+}) async {
+  final bool? result = await showDialog<bool>(
+    context: context,
+    builder: (BuildContext dialogContext) => AlertDialog(
+      title: Text(title),
+      content: Text(message),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: const Text('Batal'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: Text(confirmLabel),
+        ),
+      ],
+    ),
+  );
+  return result ?? false;
 }
 
 String _capitalize(String value) =>

@@ -1277,7 +1277,15 @@ class QueueView extends StatelessWidget {
                           color: scheme.onErrorContainer,
                         ),
                       ),
-                      onDismissed: (_) => player.removeAt(nativeIndex),
+                      onDismissed: (_) {
+                        player.removeAt(nativeIndex);
+                        showSonoraSnack(
+                          context,
+                          'Lagu dihapus dari antrean',
+                          actionLabel: 'Urungkan',
+                          onAction: () => player.insertTrack(nativeIndex, track),
+                        );
+                      },
                       child: InkWell(
                         onTap: () => player.playAt(nativeIndex),
                         child: SizedBox(

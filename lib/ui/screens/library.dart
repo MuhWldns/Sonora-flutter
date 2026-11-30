@@ -1175,6 +1175,14 @@ class _LibraryListItem extends StatelessWidget {
             onRefresh();
           }
         } else if (value == 'delete') {
+          final bool confirmed = await showSonoraConfirm(
+            context,
+            title: 'Hapus playlist?',
+            message:
+                'Playlist "${item.title}" dan seluruh lagunya akan dihapus. '
+                'Tindakan ini tidak dapat dibatalkan.',
+          );
+          if (!confirmed) return;
           await db.deletePlaylist(item.playlistId!);
           onRefresh();
         }
@@ -1434,7 +1442,15 @@ class _PlaylistDetailState extends State<PlaylistDetailScreen> {
             if (db == null) return;
             final navigator = Navigator.of(context);
             if (value == 'edit') await _editPlaylist();
-            if (value == 'delete') {
+            if (value == 'delete' && context.mounted) {
+              final bool confirmed = await showSonoraConfirm(
+                context,
+                title: 'Hapus playlist?',
+                message:
+                    'Playlist "${widget.name}" dan seluruh lagunya akan dihapus. '
+                    'Tindakan ini tidak dapat dibatalkan.',
+              );
+              if (!confirmed || !context.mounted) return;
               await db.deletePlaylist(widget.id);
               if (mounted) navigator.pop();
             }
