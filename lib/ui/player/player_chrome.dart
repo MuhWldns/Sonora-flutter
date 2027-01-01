@@ -7,12 +7,14 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../data/local_database.dart';
 import '../../data/lyrics_store.dart';
 import '../../data/music_models.dart';
 import '../app_scope.dart';
 import '../player_actions.dart';
+import '../screens/login_screen.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import 'lyrics_loader.dart';
@@ -341,6 +343,39 @@ class _ArtworkViewState extends State<_ArtworkView> {
   bool _favorite = false;
   String _favoriteKey = '';
 
+  Future<void> _signInAndRetry() async {
+    final id = widget.track.videoId;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => const LoginScreen(),
+      ),
+    );
+    if (!mounted || !SonoraScope.of(context).auth.signedIn) return;
+    final current = widget.player.snapshot;
+    if (current.current?.videoId == id && current.error != null) {
+      await widget.player.playAt(current.index);
+    }
+  }
+
+  /// Jika verifikasi masih diperlukan, tampilkan pemutar resmi di layar.
+  Future<void> _openYouTubeMusic() async {
+    final url = Uri.https('music.youtube.com', '/watch', {
+      'v': widget.track.videoId,
+    });
+    final controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..loadRequest(url);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('YouTube Music')),
+          body: SafeArea(child: WebViewWidget(controller: controller)),
+        ),
+      ),
+    );
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -396,6 +431,11 @@ class _ArtworkViewState extends State<_ArtworkView> {
     final ColorScheme scheme = context.scheme;
     final SonoraColors sonora = context.sonora;
     final double artSize = _artworkSize(context);
+    final scope = SonoraScope.of(context);
+    final platform = Theme.of(context).platform;
+    final canVerify = platform == TargetPlatform.android ||
+        platform == TargetPlatform.iOS ||
+        platform == TargetPlatform.macOS;
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         return SingleChildScrollView(
@@ -430,7 +470,7 @@ class _ArtworkViewState extends State<_ArtworkView> {
                   ],
                 ),
                 const SizedBox(height: kSpaceXl),
-                Overline('Sedang diputar'),
+                Overline(widget.snap.error != null ? 'Gagal memutar' : 'Sedang diputar'),
                 const SizedBox(height: kSpaceXs),
                 Text(
                   widget.track.title,
@@ -487,6 +527,28 @@ class _ArtworkViewState extends State<_ArtworkView> {
                       ),
                     ),
                   ),
+                  if (canVerify && widget.track.videoId.isNotEmpty)
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      children: [
+                        TextButton.icon(
+                          onPressed: _openYouTubeMusic,
+                          icon: const Icon(Icons.play_circle_outline_rounded),
+                          label: const Text('Buka di YouTube Music'),
+                        ),
+                        if (scope.ytService.requiresSignIn(widget.track.videoId))
+                          ListenableBuilder(
+                            listenable: scope.auth,
+                            builder: (context, _) => scope.auth.signedIn
+                                ? const SizedBox.shrink()
+                                : TextButton.icon(
+                                    onPressed: _signInAndRetry,
+                                    icon: const Icon(Icons.login_rounded),
+                                    label: const Text('Masuk dan coba lagi'),
+                                  ),
+                          ),
+                      ],
+                    ),
                 ],
                 const SizedBox(height: kSpaceXl),
                 _ProgressBar(player: widget.player, snap: widget.snap),

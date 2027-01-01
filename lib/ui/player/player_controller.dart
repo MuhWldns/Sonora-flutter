@@ -124,7 +124,12 @@ class PlayerSnapshot {
 
 /// Pengendali pemutar yang dapat diamati.
 class PlayerController extends ChangeNotifier {
-  PlayerController(this._handler, {this.database, this.settings, this.radioFetcher}) {
+  PlayerController(
+    this._handler, {
+    this.database,
+    this.settings,
+    this.radioFetcher,
+  }) {
     _queueSub = _handler.queue.listen(_onQueue);
     _mediaItemSub = _handler.mediaItem.listen(_onMediaItem);
     _stateSub = _handler.playbackState.listen(_onPlaybackState);
@@ -175,6 +180,8 @@ class PlayerController extends ChangeNotifier {
   /// Generasi antrean: menaik saat antrean diganti/dihentikan sehingga operasi
   /// lama tidak menimpa keadaan terbaru.
   int _generation = 0;
+  List<MusicItem>? _requestedQueue;
+  int _requestedIndex = 0;
 
   /// AutoPlay: penanda sedang mengambil saran dan seed terakhir yang dicoba
   /// agar satu lagu tidak memicu pengambilan radio berulang kali.
@@ -203,19 +210,28 @@ class PlayerController extends ChangeNotifier {
       unawaited(_handler.setShuffleMode(AudioServiceShuffleMode.all));
     }
     final int generation = ++_generation;
-    final int index = startIndex.clamp(0, playable.length - 1);
-    _publish(PlayerSnapshot(
-      queue: playable.map(PlayerTrack.fromMusicItem).toList(growable: false),
-      index: index,
-      buffering: true,
-      shuffle: _shuffle,
-      repeat: _repeat,
-    ));
+    final selected = items[startIndex.clamp(0, items.length - 1)];
+    final index = playable.indexOf(selected).clamp(0, playable.length - 1);
+    _requestedQueue = playable;
+    _requestedIndex = index;
+    _error = null;
+    _publishCurrent();
     try {
       await _handler.playItems(playable, startIndex: index);
+      if (_disposed || generation != _generation) return;
+      _error = _handler.error.value;
+      if (_error == null) {
+        _requestedQueue = null;
+        _nativeQueue = _handler.queue.value;
+        _current = _handler.mediaItem.value;
+      }
+      _publishCurrent();
+      if (_error == null) {
+        unawaited(_maybeAutoplay());
+      }
     } catch (error) {
-      if (generation != _generation) return;
-      _setError(_message(error));
+      if (_disposed || generation != _generation) return;
+      _setError('Gagal memutar lagu. Coba lagi.');
     }
   }
 
@@ -250,6 +266,14 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> playAt(int index) async {
     if (index < 0 || index >= _snapshot.queue.length) return;
+    final requested = _requestedQueue;
+    if (requested != null || _snapshot.error != null) {
+      await playQueue(
+        requested ?? _nativeQueue.map(_fromMediaItem).toList(),
+        startIndex: index,
+      );
+      return;
+    }
     try {
       await _handler.skipToQueueItem(index);
     } catch (error) {
@@ -262,7 +286,7 @@ class PlayerController extends ChangeNotifier {
   /// pemutaran. Tidak berjalan saat mode ulangi-semua (antrean berputar sendiri).
   Future<void> _maybeAutoplay() async {
     final RadioFetcher? fetcher = radioFetcher;
-    if (fetcher == null || _disposed) return;
+    if (fetcher == null || _disposed || _requestedQueue != null) return;
     if (settings != null && !settings!.autoplayEnabled) return;
     if (_repeat == PlayerRepeatMode.all) return;
     final List<PlayerTrack> queue = _snapshot.queue;
@@ -292,6 +316,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> next() async {
+    if (_requestedQueue != null) return playAt(_requestedIndex + 1);
     try {
       await _handler.skipToNext();
     } catch (error) {
@@ -300,6 +325,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> previous() async {
+    if (_requestedQueue != null) return playAt(_requestedIndex - 1);
     try {
       await _handler.skipToPrevious();
     } catch (error) {
@@ -309,6 +335,8 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> togglePlay() async {
     if (_snapshot.queue.isEmpty) return;
+    if (_snapshot.error != null) return playAt(_snapshot.index);
+    if (_requestedQueue != null) return;
     try {
       if (_playing) {
         await _handler.pause();
@@ -429,6 +457,7 @@ class PlayerController extends ChangeNotifier {
   /// proxy berubah agar audio lama tidak terus berbunyi dari host lama.
   Future<void> stop() async {
     _generation++;
+    _requestedQueue = null;
     try {
       await _handler.stop();
     } catch (_) {
@@ -594,6 +623,19 @@ class PlayerController extends ChangeNotifier {
   }
 
   PlayerSnapshot _compose() {
+    // Selama resolusi atau setelah gagal, antrean native masih kosong atau
+    // berisi lagu lama. Pertahankan pilihan pengguna untuk tombol Coba lagi.
+    final requested = _requestedQueue;
+    if (requested != null) {
+      return PlayerSnapshot(
+        queue: requested.map(PlayerTrack.fromMusicItem).toList(growable: false),
+        index: _requestedIndex,
+        buffering: _error == null,
+        shuffle: _shuffle,
+        repeat: _repeat,
+        error: _error,
+      );
+    }
     List<PlayerTrack>? queue = _cachedQueue;
     if (queue == null || !identical(_nativeQueue, _cachedNativeQueue)) {
       queue = _nativeQueue

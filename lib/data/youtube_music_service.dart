@@ -2,13 +2,19 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' as io;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import 'music_models.dart';
 import 'youtube_session.dart';
+
+class _AccessRestricted implements Exception {
+  const _AccessRestricted();
+}
 
 /// Item cache stream URL direct dari YouTube CDN (GoogleVideo).
 class _CachedStream {
@@ -27,12 +33,17 @@ class _CachedStream {
 /// (GoogleVideo) dan menangani pencarian audio mandiri.
 class YouTubeMusicService {
   YouTubeMusicService({YoutubeExplode? client, http.Client? httpClient})
-      : _yt = client ?? YoutubeExplode(),
-        _http = httpClient ?? http.Client();
+    : _yt = client ?? YoutubeExplode(),
+      _http = httpClient ?? http.Client();
 
   final YoutubeExplode _yt;
   final http.Client _http;
-  final Map<String, _CachedStream> _streamCache = <String, _CachedStream>{};
+  final _streamCache = <(String, AudioQuality), _CachedStream>{};
+  String? _visitor;
+  final _pending = <(String, AudioQuality), Future<Uri?>>{};
+  final _loginRequired = <String>{};
+
+  bool requiresSignIn(String videoId) => _loginRequired.contains(videoId);
   bool _disposed = false;
 
   /// Penyedia sesi aktif untuk request terotorisasi (disetel dari bootstrap).
@@ -42,6 +53,11 @@ class YouTubeMusicService {
 
   /// Masa aktif cache URL stream (token googlevideo valid ~4-6 jam).
   static const Duration _cacheTtl = Duration(hours: 4);
+  static const _visionVersion = '1.02';
+  static const _visionModel = 'RealityDevice14,1';
+  static const _visionAgent =
+      'com.google.visionos.youtube/$_visionVersion'
+      '($_visionModel; U; CPU visionOS 25_6_0 like Mac OS X; $_musicGl)';
 
   /// User-Agent yang sama dengan yang dikirim ExoPlayer saat memutar stream.
   static const String _playerUserAgent =
@@ -51,20 +67,31 @@ class YouTubeMusicService {
   /// masih crash pada beberapa bentuk respons).
   static const String _searchEndpoint =
       'https://www.youtube.com/youtubei/v1/search';
-  static const String _innertubeKey = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
   static const int _maxSearchResults = 30;
 
   /// Basis endpoint innertube YouTube Music (klien WEB_REMIX).
   static const String _musicInnertubeBase =
       'https://music.youtube.com/youtubei/v1/';
   static const String _remixClientName = 'WEB_REMIX';
+  // API key client resmi YouTube untuk endpoint player publik. Key ini tidak
+  // memberi akses akun dan hanya diperlukan agar client Android sdkless tidak
+  // dianggap sebagai request bot oleh endpoint player.
+  static const String _androidPlayerKey =
+      'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
 
   /// Versi klien cadangan saat request dikirim tanpa sesi aktif.
-  static const String _fallbackRemixClientVersion = '1.20250331.01.00';
+  static const String _fallbackRemixClientVersion = '1.20261213.16.00';
   static const String _musicHl = 'en';
   static const String _musicGl = 'US';
   static const int _maxLibraryResults = 100;
   static const Duration _musicRequestTimeout = Duration(seconds: 20);
+  static const MethodChannel _webViewChannel = MethodChannel(
+    'sonora/youtube_webview',
+  );
+  static const _publicAudio = MethodChannel('sonora/public_audio');
+
+  // Ikuti umur URI di cache tanpa menyimpan salinan URL atau data akun.
+  static final _mediaAgent = Expando<String>('agenMedia');
 
   /// Browse ID feed beranda YouTube Music untuk sesi masuk.
   static const String _homeBrowseId = 'FEmusic_home';
@@ -89,34 +116,551 @@ class YouTubeMusicService {
   }) async {
     if (_disposed || videoId.isEmpty) return null;
 
-    final _CachedStream? cached = _streamCache[videoId];
-    if (cached != null && !cached.isExpired) {
-      return cached.uri;
-    }
+    final key = (videoId, quality);
+    final cached = _streamCache[key];
+    if (cached != null && !cached.isExpired) return cached.uri;
+    // Ketukan berulang pada lagu yang sama memakai satu permintaan.
+    return _pending.putIfAbsent(key, () async {
+      _loginRequired.remove(videoId);
+      try {
+        final uri = await _resolve(
+          videoId,
+          quality,
+        ).timeout(const Duration(seconds: 75));
+        if (_disposed || uri == null) return null;
+        final expires = _expiry(uri);
+        if (!expires.isAfter(DateTime.now())) return null;
+        _streamCache[key] = _CachedStream(uri: uri, expiresAt: expires);
+        return uri;
+      } on _AccessRestricted {
+        // URL khusus akun tidak boleh masuk cache pemutaran publik.
+        return await _resolveWithAccount(videoId, quality);
+      } catch (e) {
+        debugPrint('[YouTubeMusicService] Resolusi gagal: ${e.runtimeType}');
+        return null;
+      } finally {
+        _pending.remove(key);
+      }
+    });
+  }
 
+  /// Hanya gunakan sesi YouTube Music saat YouTube meminta pengguna masuk.
+  /// Pemeriksaan dan pemutaran audio tetap memakai header media tanpa sesi.
+  Future<Uri?> _resolveWithAccount(String videoId, AudioQuality quality) async {
+    if (_disposed) return null;
     try {
-      // Client default di master (androidSdkless) menghasilkan URL yang valid,
-      // TAPI googlevideo bisa menolak unduhan penuh (403) untuk format
-      // audio-only tertentu, meski range kecil tetap 206. Setiap kandidat
-      // divalidasi dulu dengan GET tanpa Range (pola request pertama ExoPlayer).
-      final StreamManifest manifest =
-          await _yt.videos.streamsClient.getManifest(videoId);
-
-      final List<StreamInfo> candidates = _orderCandidates(manifest, quality);
-
-      // Probe candidates sequentially in order, returning the first usable one.
-      for (final candidate in candidates) {
-        if (await _streamUsable(candidate.url)) {
-          _streamCache[videoId] = _CachedStream(uri: candidate.url, expiresAt: DateTime.now().add(_cacheTtl));
-          return candidate.url;
+      final session = await _sessionProvider?.call();
+      if (_disposed) return null;
+      if (session != null) {
+        final response = await _postMusicInnertube('player', {
+          'videoId': videoId,
+        }, session: session);
+        final uri = await _readPlayerResponse(response, quality, 'akun');
+        if (uri != null &&
+            identical(session, await _sessionProvider?.call()) &&
+            !_disposed &&
+            _expiry(uri).isAfter(DateTime.now())) {
+          return uri;
         }
       }
-      debugPrint('[YouTubeMusicService] Tidak ada stream $videoId yang lolos uji akses.');
-      return null;
-    } catch (e) {
-      debugPrint('[YouTubeMusicService] Resolusi stream $videoId gagal: $e');
+    } catch (error) {
+      debugPrint(
+        '[YouTubeMusicService] Pemutaran akun gagal: ${error.runtimeType}',
+      );
+    }
+    if (!_disposed) _loginRequired.add(videoId);
+    return null;
+  }
+
+  static DateTime _expiry(Uri uri) {
+    final limit = DateTime.now().add(_cacheTtl);
+    final seconds = int.tryParse(uri.queryParameters['expire'] ?? '');
+    if (seconds == null || seconds >= limit.millisecondsSinceEpoch ~/ 1000) {
+      return limit;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(
+      seconds * 1000,
+    ).subtract(const Duration(minutes: 1));
+  }
+
+  /// URL yang ditolak pemutar harus diambil ulang saat pengguna mencoba lagi.
+  void invalidateStream(String videoId) {
+    _streamCache.removeWhere((key, _) => key.$1 == videoId);
+  }
+
+  /// Coba audio publik lebih dulu tanpa menunggu inisialisasi WebView.
+  Future<Uri?> _resolve(String videoId, AudioQuality quality) async {
+    if (io.Platform.isAndroid) {
+      final muxed = <({Uri url, int bitrate})>[];
+      for (final provider in const ['InnerTubeX', 'NewPipe']) {
+        try {
+          final response = await _publicAudio
+              .invokeMapMethod<String, dynamic>(provider, {'videoId': videoId})
+              .timeout(Duration(seconds: provider == 'InnerTubeX' ? 14 : 22));
+          if (_disposed) return null;
+          if (response == null) continue;
+          final status = response['status'];
+          if (status != 'OK') {
+            final type = response['type'];
+            debugPrint(
+              '[YouTubeMusicService] $provider status=$status'
+              '${type == null ? '' : ' ($type)'}',
+            );
+            if (status == 'HTTP_429') return null;
+            if (status == 'LOGIN_REQUIRED' || status == 'AGE_CHECK_REQUIRED') {
+              throw const _AccessRestricted();
+            }
+            continue;
+          }
+          muxed.addAll(_muxedCandidates(response));
+          final uri = await _selectAudio(response, quality, provider);
+          if (uri != null) return uri;
+        } on _AccessRestricted {
+          rethrow;
+        } on MissingPluginException {
+          debugPrint(
+            '[YouTubeMusicService] Modul audio Android belum tersedia',
+          );
+          break;
+        } catch (error) {
+          debugPrint(
+            '[YouTubeMusicService] $provider gagal: ${error.runtimeType}',
+          );
+        }
+        if (_disposed) return null;
+      }
+
+      // Utamakan audio dari kedua sumber. MP4 juga memuat video, jadi
+      // pilih bitrate terendah untuk membatasi tambahan pemakaian data.
+      if (muxed.isNotEmpty && !_disposed) {
+        muxed.sort((a, b) => a.bitrate.compareTo(b.bitrate));
+        final uri = await _firstUsable(muxed.map((entry) => entry.url));
+        debugPrint(
+          '[YouTubeMusicService] MP4 dengan audio: ${muxed.length}, '
+          'tersedia=${uri != null}',
+        );
+        if (uri != null) return uri;
+      }
+    }
+
+    if (io.Platform.isAndroid || _visitor != null) {
+      try {
+        final response = await _visionPlayer(videoId);
+        final direct = await _readPlayerResponse(response, quality, 'VISIONOS');
+        if (direct != null) return direct;
+      } on _AccessRestricted {
+        rethrow;
+      } catch (error) {
+        debugPrint(
+          '[YouTubeMusicService] VISIONOS gagal: ${error.runtimeType}',
+        );
+      }
+      if (_disposed) return null;
+    }
+
+    if (io.Platform.isAndroid && (_visitor == null || _visitor!.isEmpty)) {
+      try {
+        final visitor = await _webViewChannel
+            .invokeMethod<String>('visitorData')
+            .timeout(const Duration(seconds: 15));
+        if (visitor != null && visitor.isNotEmpty) _visitor = visitor;
+      } catch (error) {
+        debugPrint(
+          '[YouTubeMusicService] Visitor data tidak tersedia: ${error.runtimeType}',
+        );
+      }
+    }
+    Map<String, String>? poTokens;
+    if (io.Platform.isAndroid) {
+      try {
+        final rawTokens = await _webViewChannel
+            .invokeMethod<String>('mintPoTokens', <String, String>{
+              'videoId': videoId,
+              'visitorData': _visitor ?? '',
+            })
+            .timeout(const Duration(seconds: 30));
+        if (rawTokens != null && rawTokens.isNotEmpty) {
+          final decoded = jsonDecode(rawTokens);
+          if (decoded is Map<dynamic, dynamic>) {
+            final player = decoded['playerRequestPoToken'];
+            final streaming = decoded['streamingDataPoToken'];
+            if (player is String &&
+                streaming is String &&
+                player.isNotEmpty &&
+                streaming.isNotEmpty) {
+              poTokens = <String, String>{
+                'player': player,
+                'streaming': streaming,
+                'visitor': _visitor ?? videoId,
+              };
+            }
+          }
+        }
+      } catch (error) {
+        debugPrint(
+          '[YouTubeMusicService] PO token tidak tersedia: ${error.runtimeType}',
+        );
+      }
+    }
+
+    for (final guest in <bool>[true, false]) {
+      try {
+        final response =
+            await (guest
+                    ? _guestPlayer(videoId, poTokens: poTokens)
+                    : _postMusicInnertube('player', {'videoId': videoId}))
+                .timeout(const Duration(seconds: 6));
+        final direct = await _readPlayerResponse(
+          response,
+          quality,
+          guest ? 'guest' : 'music',
+          streamingToken: guest && poTokens != null
+              ? poTokens['streaming']
+              : null,
+        );
+        if (direct != null) return direct;
+      } on _AccessRestricted {
+        rethrow;
+      } catch (_) {
+        debugPrint(
+          '[YouTubeMusicService] Resolver attempt gagal '
+          '(${guest ? 'guest' : 'music'})',
+        );
+      }
+      if (_disposed) return null;
+    }
+
+    // Bila jaringan memberi challenge BotGuard, browser WebView Android dapat
+    // menyelesaikannya tanpa akun lalu mengekspos URL GoogleVideo dari respons
+    // player. Ini tetap direct dan hanya menjadi fallback setelah Innertube.
+    try {
+      final raw = await _webViewChannel
+          .invokeMethod<String>('resolve', {'videoId': videoId})
+          .timeout(const Duration(seconds: 18));
+      final webViewUri = raw == null ? null : Uri.tryParse(raw);
+      if (webViewUri != null &&
+          webViewUri.scheme == 'https' &&
+          webViewUri.host.endsWith('.googlevideo.com')) {
+        final usable = await _streamUsable(webViewUri);
+        if (usable) return webViewUri;
+      }
+    } catch (error) {
+      debugPrint(
+        '[YouTubeMusicService] WebView resolver gagal: ${error.runtimeType}',
+      );
+    }
+
+    // Halaman watch dapat kehilangan meta og:url meskipun video tersedia.
+    try {
+      final manifest = await _yt.videos.streamsClient
+          .getManifest(
+            videoId,
+            requireWatchPage: false,
+            ytClients: [
+              YoutubeApiClient.androidSdkless,
+              YoutubeApiClient.androidMusic,
+              YoutubeApiClient.androidVr,
+              YoutubeApiClient.ios,
+              YoutubeApiClient.safari,
+              YoutubeApiClient.tv,
+              YoutubeApiClient.mweb,
+            ],
+          )
+          .timeout(const Duration(seconds: 8));
+      final fallback = await _firstUsable(
+        _orderCandidates(manifest, quality).map((s) => s.url),
+      );
+      if (fallback != null) return fallback;
+    } catch (error) {
+      if (error is VideoUnplayableException &&
+          error.toString().toLowerCase().contains('sign in')) {
+        throw const _AccessRestricted();
+      }
+      debugPrint(
+        '[YouTubeMusicService] Manifest fallback gagal: ${error.runtimeType}',
+      );
+    }
+    return null;
+  }
+
+  /// Profil publik seperti pada BitChord. Header media harus konsisten
+  /// dengan permintaan pemutar, termasuk saat memeriksa byte pertama.
+  Future<http.Response> _visionPlayer(String videoId) {
+    final visitor = _visitor;
+    return _http
+        .post(
+          Uri.https('youtubei.googleapis.com', '/youtubei/v1/player', {
+            'prettyPrint': 'false',
+          }),
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': _visionAgent,
+            'X-YouTube-Client-Name': '101',
+            'X-YouTube-Client-Version': _visionVersion,
+            'X-Goog-Visitor-Id': ?visitor,
+          },
+          body: jsonEncode({
+            'videoId': videoId,
+            'context': {
+              'client': {
+                'clientName': 'VISIONOS',
+                'clientVersion': _visionVersion,
+                'deviceMake': 'Apple',
+                'deviceModel': _visionModel,
+                'osName': 'visionOS',
+                'osVersion': '25.6.0.23O471',
+                'userAgent': _visionAgent,
+                'visitorData': ?visitor,
+                'hl': _musicHl,
+                'gl': _musicGl,
+              },
+            },
+          }),
+        )
+        .timeout(const Duration(seconds: 6));
+  }
+
+  /// Konteks pengunjung publik terpisah dari akun dan kuki YouTube Music.
+  Future<http.Response?> _guestPlayer(
+    String videoId, {
+    Map<String, String>? poTokens,
+  }) async {
+    // Pencarian publik sudah mengembalikan visitorData. Jangan membuat request
+    // tambahan di jalur playback, karena itu hanya menambah latensi dan pada
+    // beberapa jaringan endpoint sw.js_data diblokir.
+    final visitor =
+        _visitor ?? (poTokens == null ? null : poTokens['visitor'] ?? videoId);
+    if (_disposed || visitor == null || visitor.isEmpty) return null;
+    final useWebMusic = poTokens != null;
+    final clientName = useWebMusic ? _remixClientName : 'ANDROID';
+    final clientVersion = useWebMusic
+        ? _fallbackRemixClientVersion
+        : '20.10.38';
+    final userAgent = useWebMusic ? _browserUserAgent : _playerUserAgent;
+    final body = jsonEncode({
+      'videoId': videoId,
+      'contentCheckOk': true,
+      'racyCheckOk': true,
+      'context': {
+        'client': {
+          'clientName': clientName,
+          'clientVersion': clientVersion,
+          'userAgent': userAgent,
+          if (!useWebMusic) 'osName': 'Android',
+          if (!useWebMusic) 'osVersion': '11',
+          if (!useWebMusic) 'androidSdkVersion': 30,
+          'hl': _musicHl,
+          'gl': _musicGl,
+          if (!useWebMusic) 'timeZone': 'UTC',
+          if (!useWebMusic) 'utcOffsetMinutes': 0,
+          if (visitor.isNotEmpty) 'visitorData': visitor,
+        },
+        if (poTokens != null && poTokens['player'] != null)
+          'serviceIntegrityDimensions': <String, String>{
+            'poToken': poTokens['player']!,
+          },
+      },
+    });
+    final headers = {
+      'Content-Type': 'application/json',
+      'User-Agent': userAgent,
+      'Accept-Language': 'en-US,en;q=0.9',
+      'X-YouTube-Client-Name': useWebMusic ? '67' : '3',
+      'X-YouTube-Client-Version': clientVersion,
+      'X-Goog-Visitor-Id': visitor,
+      if (useWebMusic) ...<String, String>{
+        'Origin': youtubeMusicOrigin,
+        'Referer': '$youtubeMusicOrigin/',
+      },
+    };
+    http.Response? last;
+    // Host resmi ini memakai backend player yang sama, tetapi beberapa ISP
+    // memisahkan pemeriksaan bot berdasarkan hostname. Coba berurutan agar
+    // tetap direct dan tidak memerlukan server perantara.
+    final hosts = useWebMusic
+        ? const ['music.youtube.com']
+        : const ['youtubei.googleapis.com', 'm.youtube.com', 'www.youtube.com'];
+    for (final host in hosts) {
+      try {
+        final response = await _http.post(
+          Uri.https(host, '/youtubei/v1/player', {
+            'prettyPrint': 'false',
+            if (!useWebMusic) 'key': _androidPlayerKey,
+          }),
+          headers: headers,
+          body: body,
+        );
+        last = response;
+        if (response.statusCode != 200) {
+          continue;
+        }
+        final root = jsonDecode(utf8.decode(response.bodyBytes));
+        final status = _asMap(_asMap(root)?['playabilityStatus'])?['status'];
+        if (status != 'UNPLAYABLE') return response;
+      } catch (_) {
+        // Host berikutnya tetap dicoba.
+      }
+    }
+    return last;
+  }
+
+  Future<Uri?> _readPlayerResponse(
+    http.Response? response,
+    AudioQuality quality,
+    String profile, {
+    String? streamingToken,
+  }) async {
+    if (_disposed || response == null || response.statusCode != 200) {
+      debugPrint(
+        '[YouTubeMusicService] Player $profile HTTP '
+        '${response?.statusCode ?? 'null'}',
+      );
       return null;
     }
+    final root = _asMap(jsonDecode(utf8.decode(response.bodyBytes)));
+    final status = _asMap(root?['playabilityStatus']);
+    if (status?['status'] != 'OK') {
+      final reason = status?['reason'];
+      debugPrint(
+        '[YouTubeMusicService] Player $profile status=${status?['status']}',
+      );
+      if (status?['status'] == 'LOGIN_REQUIRED' ||
+          (reason is String && reason.toLowerCase().contains('sign in'))) {
+        throw const _AccessRestricted();
+      }
+      return null;
+    }
+    return _selectAudio(
+      _asMap(root?['streamingData']),
+      quality,
+      profile,
+      streamingToken: streamingToken,
+    );
+  }
+
+  /// Hanya terima format yang dikonfirmasi memiliki audio oleh modul Android.
+  Iterable<({Uri url, int bitrate})> _muxedCandidates(
+    Map<String, dynamic> response,
+  ) sync* {
+    final agent = response['userAgent'];
+    for (final entry in _asList(response['muxedFormats']) ?? const []) {
+      final format = _asMap(entry);
+      final raw = format?['url'];
+      if (raw is! String) continue;
+      final url = Uri.tryParse(raw);
+      if (url == null ||
+          url.scheme != 'https' ||
+          !url.host.endsWith('.googlevideo.com')) {
+        continue;
+      }
+      if (agent is String && agent.isNotEmpty) _mediaAgent[url] = agent;
+      final bitrate = format?['bitrate'];
+      yield (
+        url: url,
+        bitrate: bitrate is int && bitrate > 0 ? bitrate : 1 << 31,
+      );
+    }
+  }
+
+  /// Gunakan urutan kualitas dan pemeriksaan media yang sama untuk semua sumber.
+  Future<Uri?> _selectAudio(
+    Map<dynamic, dynamic>? data,
+    AudioQuality quality,
+    String profile, {
+    String? streamingToken,
+  }) async {
+    final agent = profile == 'InnerTubeX' && data != null
+        ? data['userAgent']
+        : null;
+    final formats = _asList(data?['adaptiveFormats']) ?? const [];
+    final audio = <({Uri url, int bitrate, bool aac})>[];
+    for (final entry in formats) {
+      final format = _asMap(entry);
+      final mime = format?['mimeType'];
+      final raw = format?['url'];
+      if (mime is! String || !mime.startsWith('audio/') || raw is! String) {
+        continue;
+      }
+      final uri = Uri.tryParse(raw);
+      if (uri == null ||
+          uri.scheme != 'https' ||
+          !uri.host.endsWith('.googlevideo.com')) {
+        continue;
+      }
+      final mediaUri = streamingToken == null
+          ? uri
+          : uri.replace(
+              queryParameters: <String, String>{
+                ...uri.queryParameters,
+                'pot': streamingToken,
+              },
+            );
+      if (agent is String && agent.isNotEmpty) _mediaAgent[mediaUri] = agent;
+      audio.add((
+        url: mediaUri,
+        bitrate: format?['bitrate'] as int? ?? 0,
+        aac: mime.startsWith('audio/mp4'),
+      ));
+    }
+    audio.sort((a, b) {
+      if (quality == AudioQuality.auto && a.aac != b.aac) {
+        return a.aac ? -1 : 1;
+      }
+      return quality == AudioQuality.hemat
+          ? a.bitrate.compareTo(b.bitrate)
+          : b.bitrate.compareTo(a.bitrate);
+    });
+    final direct = await _firstUsable(audio.map((s) => s.url));
+    debugPrint(
+      '[YouTubeMusicService] Player $profile formats '
+      '${audio.length}, usable=${direct != null}',
+    );
+    if (direct != null) return direct;
+    final raw = data?['hlsManifestUrl'];
+    final hls = raw is String ? Uri.tryParse(raw) : null;
+    if (hls == null ||
+        hls.scheme != 'https' ||
+        hls.host != 'manifest.googlevideo.com' ||
+        !hls.path.endsWith('.m3u8')) {
+      return null;
+    }
+    if (agent is String && agent.isNotEmpty) _mediaAgent[hls] = agent;
+    return await _streamUsable(hls, playlist: true) ? hls : null;
+  }
+
+  Future<Uri?> _firstUsable(Iterable<Uri> urls) async {
+    // Batasi waktu semua format agar koneksi lambat tidak menghabiskan
+    // seluruh waktu resolusi sebelum sumber cadangan mendapat giliran.
+    const budget = Duration(seconds: 24);
+    final elapsed = Stopwatch()..start();
+    final seen = <Uri>{};
+    for (final uri in urls) {
+      if (_disposed) return null;
+      final remaining = budget - elapsed.elapsed;
+      if (remaining <= Duration.zero) break;
+      if (!_expiry(uri).isAfter(DateTime.now())) continue;
+      if (!seen.add(uri)) continue;
+      if (await _streamUsable(uri, remaining: remaining)) return uri;
+    }
+    return null;
+  }
+
+  /// Jangan teruskan cookie atau otorisasi akun ke server media.
+  static Map<String, String> mediaHeaders(Uri url) {
+    final agent = _mediaAgent[url];
+    if (agent != null) return {'User-Agent': agent};
+    if (url.queryParameters['c'] == 'VISIONOS') {
+      return const {'User-Agent': _visionAgent};
+    }
+    if (url.queryParameters['c'] == 'WEB_REMIX' ||
+        url.host == 'manifest.googlevideo.com') {
+      return const {
+        'User-Agent': _browserUserAgent,
+        'Origin': youtubeMusicOrigin,
+        'Referer': '$youtubeMusicOrigin/',
+      };
+    }
+    return const {'User-Agent': _playerUserAgent};
   }
 
   /// Mengurutkan kandidat stream sesuai preferensi kualitas [quality].
@@ -133,37 +677,51 @@ class YouTubeMusicService {
       case AudioQuality.best:
         // Bitrate tertinggi dulu tanpa memandang codec, lalu muxed.
         audioOnly.sort(
-            (AudioStreamInfo a, AudioStreamInfo b) => b.bitrate.compareTo(a.bitrate));
-        muxed.sort((MuxedStreamInfo a, MuxedStreamInfo b) =>
-            b.bitrate.compareTo(a.bitrate));
+          (AudioStreamInfo a, AudioStreamInfo b) =>
+              b.bitrate.compareTo(a.bitrate),
+        );
+        muxed.sort(
+          (MuxedStreamInfo a, MuxedStreamInfo b) =>
+              b.bitrate.compareTo(a.bitrate),
+        );
         return <StreamInfo>[...audioOnly, ...muxed];
       case AudioQuality.hemat:
         // Bitrate terendah dulu untuk menghemat kuota data.
         audioOnly.sort(
-            (AudioStreamInfo a, AudioStreamInfo b) => a.bitrate.compareTo(b.bitrate));
-        muxed.sort((MuxedStreamInfo a, MuxedStreamInfo b) =>
-            a.bitrate.compareTo(b.bitrate));
+          (AudioStreamInfo a, AudioStreamInfo b) =>
+              a.bitrate.compareTo(b.bitrate),
+        );
+        muxed.sort(
+          (MuxedStreamInfo a, MuxedStreamInfo b) =>
+              a.bitrate.compareTo(b.bitrate),
+        );
         return <StreamInfo>[...audioOnly, ...muxed];
       case AudioQuality.auto:
         // AAC/M4A (itag 140 / mp4) untuk presisi seeking Media3, lalu
         // audio-only lain (Opus/WebM), terakhir muxed MP4.
-        final List<AudioStreamInfo> aac = audioOnly
-            .where(
-              (AudioStreamInfo s) =>
-                  s.container.name.toLowerCase() == 'mp4' ||
-                  s.audioCodec.toLowerCase().contains('mp4a') ||
-                  s.tag == 140,
-            )
-            .toList()
-          ..sort((AudioStreamInfo a, AudioStreamInfo b) =>
-              b.bitrate.compareTo(a.bitrate));
-        final List<AudioStreamInfo> other = audioOnly
-            .where((AudioStreamInfo s) => !aac.contains(s))
-            .toList()
-          ..sort((AudioStreamInfo a, AudioStreamInfo b) =>
-              b.bitrate.compareTo(a.bitrate));
-        muxed.sort((MuxedStreamInfo a, MuxedStreamInfo b) =>
-            b.bitrate.compareTo(a.bitrate));
+        final List<AudioStreamInfo> aac =
+            audioOnly
+                .where(
+                  (AudioStreamInfo s) =>
+                      s.container.name.toLowerCase() == 'mp4' ||
+                      s.audioCodec.toLowerCase().contains('mp4a') ||
+                      s.tag == 140,
+                )
+                .toList()
+              ..sort(
+                (AudioStreamInfo a, AudioStreamInfo b) =>
+                    b.bitrate.compareTo(a.bitrate),
+              );
+        final List<AudioStreamInfo> other =
+            audioOnly.where((AudioStreamInfo s) => !aac.contains(s)).toList()
+              ..sort(
+                (AudioStreamInfo a, AudioStreamInfo b) =>
+                    b.bitrate.compareTo(a.bitrate),
+              );
+        muxed.sort(
+          (MuxedStreamInfo a, MuxedStreamInfo b) =>
+              b.bitrate.compareTo(a.bitrate),
+        );
         return <StreamInfo>[...aac, ...other, ...muxed];
     }
   }
@@ -195,37 +753,50 @@ class YouTubeMusicService {
     }
 
     try {
-      final Uri uri =
-          Uri.parse('$_searchEndpoint?key=$_innertubeKey&prettyPrint=false');
-      final http.Response response = await _http
-          .post(
-            uri,
-            headers: const <String, String>{
-              'content-type': 'application/json; charset=utf-8',
-              'user-agent': _browserUserAgent,
-            },
-            body: jsonEncode(<String, dynamic>{
-              'context': <String, dynamic>{
-                'client': <String, dynamic>{
-                  'clientName': 'WEB',
-                  'clientVersion': '2.20250331.00.00',
-                  'browserName': 'Chrome',
-                  'browserVersion': '120.0.0.0',
-                  'clientFormFactor': 'UNKNOWN_FORM_FACTOR',
-                  'hl': 'en',
-                  'gl': 'US',
-                },
-              },
-              'query': q,
-            }),
-          )
+      final body = jsonEncode(<String, dynamic>{
+        'context': <String, dynamic>{
+          'client': <String, dynamic>{
+            'clientName': 'WEB',
+            'clientVersion': '2.20250331.00.00',
+            'browserName': 'Chrome',
+            'browserVersion': '120.0.0.0',
+            'clientFormFactor': 'UNKNOWN_FORM_FACTOR',
+            'hl': 'en',
+            'gl': 'US',
+          },
+        },
+        'query': q,
+      });
+      const headers = <String, String>{
+        'content-type': 'application/json; charset=utf-8',
+        'user-agent': _browserUserAgent,
+      };
+      final Uri plainUri = Uri.parse('$_searchEndpoint?prettyPrint=false');
+      http.Response response = await _http
+          .post(plainUri, headers: headers, body: body)
           .timeout(const Duration(seconds: 20));
+      // YouTube kadang meminta API key untuk client tanpa cookie setelah
+      // beberapa request dari jaringan emulator. Pertahankan request pertama
+      // tanpa key, lalu retry dengan key player publik bila dibalas 403.
+      if (response.statusCode == 403) {
+        final Uri keyedUri = plainUri.replace(
+          queryParameters: <String, String>{
+            ...plainUri.queryParameters,
+            'key': _androidPlayerKey,
+          },
+        );
+        response = await _http
+            .post(keyedUri, headers: headers, body: body)
+            .timeout(const Duration(seconds: 20));
+      }
 
       if (response.statusCode != 200) {
         throw StateError('status ${response.statusCode}');
       }
 
       final dynamic root = jsonDecode(utf8.decode(response.bodyBytes));
+      final visitor = _asMap(_asMap(root)?['responseContext'])?['visitorData'];
+      if (visitor is String && visitor.isNotEmpty) _visitor = visitor;
       final List<MusicItem> items = <MusicItem>[];
       _collectVideoRenderers(root, items);
       return items;
@@ -298,7 +869,8 @@ class YouTubeMusicService {
     final String title = _runsText(renderer['title']) ?? '';
     if (title.isEmpty) return null;
 
-    final String author = _runsText(renderer['ownerText']) ??
+    final String author =
+        _runsText(renderer['ownerText']) ??
         _runsText(renderer['longBylineText']) ??
         '';
 
@@ -349,24 +921,73 @@ class YouTubeMusicService {
     return simple is String ? simple : null;
   }
 
-  /// Menguji URL stream dengan GET tanpa header Range — pola yang sama dengan
-  /// request pertama ExoPlayer. Body tidak dibaca (koneksi langsung diputus)
-  /// agar tidak ikut mengunduh isi file.
-  Future<bool> _streamUsable(Uri url) async {
+  /// Periksa tipe dan data pertama, karena halaman galat juga bisa berstatus 200.
+  Future<bool> _streamUsable(
+    Uri url, {
+    bool playlist = false,
+    Duration remaining = const Duration(seconds: 17),
+  }) async {
     if (_disposed) return false;
-    final http.Client probeClient = http.Client();
+    final elapsed = Stopwatch()..start();
+    final itag = int.tryParse(url.queryParameters['itag'] ?? '');
+    var stage = 'menunggu respons';
+    void logProbe(String result) {
+      debugPrint(
+        '[YouTubeMusicService] Probe itag=${itag ?? '-'} '
+        'tahap=$stage waktu=${elapsed.elapsedMilliseconds}ms $result',
+      );
+    }
+
+    Duration limit(int seconds) {
+      final left = remaining - elapsed.elapsed;
+      if (left <= Duration.zero) throw TimeoutException('Waktu habis');
+      final phase = Duration(seconds: seconds);
+      return left < phase ? left : phase;
+    }
+
+    final abort = Completer<void>();
+    final request = http.AbortableRequest(
+      'GET',
+      url,
+      abortTrigger: abort.future,
+    )..headers.addAll(mediaHeaders(url));
+    // Samakan dengan GET pertama ExoPlayer, tanpa perantara localhost.
     try {
-      final http.StreamedResponse response = await probeClient
-          .send(
-            http.Request('GET', url)..headers['user-agent'] = _playerUserAgent,
-          )
-          .timeout(const Duration(seconds: 6));
-      final int status = response.statusCode;
-      return status >= 200 && status < 400;
-    } catch (e) {
+      final response = await _http.send(request).timeout(limit(12));
+      stage = 'memeriksa respons';
+      final type = response.headers['content-type']?.toLowerCase() ?? '';
+      final validType =
+          playlist ||
+          type.isEmpty ||
+          type.startsWith('audio/') ||
+          type.startsWith('video/') ||
+          type.startsWith('application/octet-stream');
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300 ||
+          !validType) {
+        logProbe('HTTP ${response.statusCode} tipeValid=$validType');
+        await response.stream.listen(null).cancel();
+        return false;
+      }
+      stage = 'membaca audio';
+      final bytes = await response.stream.first.timeout(limit(5));
+      logProbe('HTTP ${response.statusCode} byte=${bytes.length}');
+      return bytes.isNotEmpty;
+    } on TimeoutException {
+      logProbe('timeout');
+      return false;
+    } on io.SocketException catch (error) {
+      final dns = error.message.toLowerCase().contains('host lookup');
+      logProbe('${dns ? 'DNS' : 'koneksi'} errno=${error.osError?.errorCode}');
+      return false;
+    } on StateError {
+      logProbe('respons kosong');
+      return false;
+    } catch (error) {
+      logProbe('gagal=${error.runtimeType}');
       return false;
     } finally {
-      probeClient.close();
+      abort.complete();
     }
   }
 
@@ -485,10 +1106,7 @@ class YouTubeMusicService {
     try {
       final http.Response response = await _postMusicInnertube(
         'playlist/create',
-        <String, dynamic>{
-          'title': cleanTitle,
-          'privacyStatus': 'PRIVATE',
-        },
+        <String, dynamic>{'title': cleanTitle, 'privacyStatus': 'PRIVATE'},
       );
       return response.statusCode == 200;
     } catch (e) {
@@ -508,21 +1126,23 @@ class YouTubeMusicService {
     Map<String, dynamic> payload, {
     YoutubeSession? session,
   }) async {
-    final YoutubeSession? active = session ?? await _sessionProvider?.call();
+    final YoutubeSession? active = endpoint == 'player'
+        ? session
+        : session ?? await _sessionProvider?.call();
+    final visitor = active?.visitorData ?? _visitor;
     final int timestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final String? sapisid =
-        active == null ? null : YoutubeSession.sapisidFromCookie(active.cookie);
+    final String? sapisid = active == null
+        ? null
+        : YoutubeSession.sapisidFromCookie(active.cookie);
     final Uri uri = Uri.parse('$_musicInnertubeBase$endpoint').replace(
-      queryParameters: <String, String>{
-        'prettyPrint': 'false',
-        'hl': _musicHl,
-      },
+      queryParameters: <String, String>{'prettyPrint': 'false', 'hl': _musicHl},
     );
     final Map<String, dynamic> body = <String, dynamic>{
       'context': <String, dynamic>{
         'client': <String, dynamic>{
           'clientName': _remixClientName,
           'clientVersion': active?.clientVersion ?? _fallbackRemixClientVersion,
+          if (endpoint == 'player' && visitor != null) 'visitorData': visitor,
           'hl': _musicHl,
           'gl': _musicGl,
         },
@@ -546,8 +1166,8 @@ class YouTubeMusicService {
       'x-youtube-client-name': '67',
       'x-youtube-client-version':
           active?.clientVersion ?? _fallbackRemixClientVersion,
+      'x-goog-visitor-id': ?visitor,
       if (active != null) ...<String, String>{
-        'x-goog-visitor-id': active.visitorData,
         // BitChord selalu mengirim indeks akun; "0" adalah default yang
         // aman bila probe ytcfg gagal membaca SESSION_INDEX.
         'x-goog-authuser': active.authUser.isNotEmpty ? active.authUser : '0',
@@ -622,12 +1242,14 @@ class YouTubeMusicService {
   static List<MusicSection> _parseHomeSections(dynamic root) {
     final Map<dynamic, dynamic>? rootMap = _asMap(root);
     final Map<dynamic, dynamic>? contents = _asMap(rootMap?['contents']);
-    final Map<dynamic, dynamic>? singleColumn =
-        _asMap(contents?['singleColumnBrowseResultsRenderer']);
+    final Map<dynamic, dynamic>? singleColumn = _asMap(
+      contents?['singleColumnBrowseResultsRenderer'],
+    );
     final List<dynamic>? tabs = _asList(singleColumn?['tabs']);
     if (tabs == null || tabs.isEmpty) return const <MusicSection>[];
-    final Map<dynamic, dynamic>? tabRenderer =
-        _asMap(_asMap(tabs.first)?['tabRenderer']);
+    final Map<dynamic, dynamic>? tabRenderer = _asMap(
+      _asMap(tabs.first)?['tabRenderer'],
+    );
     final Map<dynamic, dynamic>? sectionList = _asMap(
       _asMap(tabRenderer?['content'])?['sectionListRenderer'],
     );
@@ -639,10 +1261,12 @@ class YouTubeMusicService {
       if (shelves.length >= _maxHomeShelves) break;
       final Map<dynamic, dynamic>? shelfMap = _asMap(node);
       if (shelfMap == null) continue;
-      final Map<dynamic, dynamic>? carousel =
-          _asMap(shelfMap['musicCarouselShelfRenderer']);
-      final Map<dynamic, dynamic>? plain =
-          _asMap(shelfMap['musicShelfRenderer']);
+      final Map<dynamic, dynamic>? carousel = _asMap(
+        shelfMap['musicCarouselShelfRenderer'],
+      );
+      final Map<dynamic, dynamic>? plain = _asMap(
+        shelfMap['musicShelfRenderer'],
+      );
       final Map<dynamic, dynamic>? shelf = carousel ?? plain;
       if (shelf == null) continue;
 
@@ -650,10 +1274,13 @@ class YouTubeMusicService {
       // atau field title langsung pada musicShelfRenderer.
       String title = carousel != null
           ? _runsText(
-              _asMap(_asMap(carousel['header'])
-                  ?['musicCarouselShelfBasicHeaderRenderer'])?['title'],
-            ) ??
-            ''
+                  _asMap(
+                    _asMap(
+                      carousel['header'],
+                    )?['musicCarouselShelfBasicHeaderRenderer'],
+                  )?['title'],
+                ) ??
+                ''
           : _runsText(plain!['title']) ?? '';
       if (title.trim().isEmpty) title = _homeDefaultShelfTitle;
 
@@ -664,10 +1291,12 @@ class YouTubeMusicService {
         if (items.length >= _maxHomeItemsPerShelf) break;
         final Map<dynamic, dynamic>? itemMap = _asMap(itemNode);
         if (itemMap == null) continue;
-        final Map<dynamic, dynamic>? twoRow =
-            _asMap(itemMap['musicTwoRowItemRenderer']);
-        final Map<dynamic, dynamic>? responsive =
-            _asMap(itemMap['musicResponsiveListItemRenderer']);
+        final Map<dynamic, dynamic>? twoRow = _asMap(
+          itemMap['musicTwoRowItemRenderer'],
+        );
+        final Map<dynamic, dynamic>? responsive = _asMap(
+          itemMap['musicResponsiveListItemRenderer'],
+        );
         MusicItem? item;
         if (twoRow != null) {
           item = _musicItemFromTwoRow(twoRow);
@@ -726,11 +1355,13 @@ class YouTubeMusicService {
   /// dari `accountPhoto`/`avatar` dengan thumbnail terbesar.
   static String? _findAccountAvatarUrl(dynamic node) {
     if (node is Map<dynamic, dynamic>) {
-      final String? fromPhoto =
-          _largestThumbnailUrl(node['accountPhoto']?['thumbnails']);
+      final String? fromPhoto = _largestThumbnailUrl(
+        node['accountPhoto']?['thumbnails'],
+      );
       if (fromPhoto != null) return fromPhoto;
-      final String? fromAvatar =
-          _largestThumbnailUrl(node['avatar']?['thumbnails']);
+      final String? fromAvatar = _largestThumbnailUrl(
+        node['avatar']?['thumbnails'],
+      );
       if (fromAvatar != null) return fromAvatar;
       for (final dynamic child in node.values) {
         final String? found = _findAccountAvatarUrl(child);
@@ -756,8 +1387,9 @@ class YouTubeMusicService {
       final dynamic url = entry['url'];
       if (url is! String || url.isEmpty) continue;
       final dynamic width = entry['width'];
-      final int parsedWidth =
-          width is int ? width : int.tryParse('$width') ?? 0;
+      final int parsedWidth = width is int
+          ? width
+          : int.tryParse('$width') ?? 0;
       if (parsedWidth > bestWidth) {
         bestWidth = parsedWidth;
         bestUrl = url.startsWith('//') ? 'https:$url' : url;
@@ -801,12 +1433,15 @@ class YouTubeMusicService {
   /// awalan tersebut dan browseId dibuang (pola BitChord). Kartu tanpa
   /// browseId ber-videoId dengan artur melebar dianggap video.
   static MusicItem? _musicItemFromTwoRow(Map<dynamic, dynamic> renderer) {
-    final Map<dynamic, dynamic>? navigation =
-        _asMap(renderer['navigationEndpoint']);
-    String? videoId =
-        _plainText(_asMap(navigation?['watchEndpoint'])?['videoId']);
-    String? browseId =
-        _plainText(_asMap(navigation?['browseEndpoint'])?['browseId']);
+    final Map<dynamic, dynamic>? navigation = _asMap(
+      renderer['navigationEndpoint'],
+    );
+    String? videoId = _plainText(
+      _asMap(navigation?['watchEndpoint'])?['videoId'],
+    );
+    String? browseId = _plainText(
+      _asMap(navigation?['browseEndpoint'])?['browseId'],
+    );
     if (browseId != null && browseId.startsWith('MPED')) {
       videoId ??= browseId.substring(4);
       browseId = null;
@@ -835,11 +1470,13 @@ class YouTubeMusicService {
   /// MusicItem. Baris dengan videoId adalah trek ('song'); baris yang hanya
   /// membawa browseId dipetakan sebagai koleksi (playlist/album/artis).
   static MusicItem? _musicItemFromResponsive(Map<dynamic, dynamic> renderer) {
-    String? videoId =
-        _plainText(_asMap(renderer['playlistItemData'])?['videoId']);
+    String? videoId = _plainText(
+      _asMap(renderer['playlistItemData'])?['videoId'],
+    );
     final String? browseId = _plainText(
-      _asMap(_asMap(renderer['navigationEndpoint'])?['browseEndpoint'])
-          ?['browseId'],
+      _asMap(
+        _asMap(renderer['navigationEndpoint'])?['browseEndpoint'],
+      )?['browseId'],
     );
     final List<dynamic>? columns = _asList(renderer['flexColumns']);
     String title = '';
@@ -860,8 +1497,9 @@ class YouTubeMusicService {
     final List<dynamic>? fixedColumns = _asList(renderer['fixedColumns']);
     if (fixedColumns != null && fixedColumns.isNotEmpty) {
       final Map<dynamic, dynamic>? fixedText = _asMap(
-        _asMap(fixedColumns.first)
-            ?['musicResponsiveListItemFixedColumnRenderer']?['text'],
+        _asMap(
+          fixedColumns.first,
+        )?['musicResponsiveListItemFixedColumnRenderer']?['text'],
       );
       final String? fixed = _runsText(fixedText);
       if (fixed != null && fixed.isNotEmpty) duration = fixed;
@@ -880,25 +1518,29 @@ class YouTubeMusicService {
 
   /// Mengambil node teks dari satu kolom responsif innertube.
   static Map<dynamic, dynamic>? _flexColumnText(dynamic column) => _asMap(
-        _asMap(_asMap(column)?['musicResponsiveListItemFlexColumnRenderer'])
-            ?['text'],
-      );
+    _asMap(
+      _asMap(column)?['musicResponsiveListItemFlexColumnRenderer'],
+    )?['text'],
+  );
 
   /// Mengambil videoId dari run pertama (`navigationEndpoint.watchEndpoint`).
   static String? _videoIdFromRuns(dynamic textNode) {
     final List<dynamic>? runs = _asList(_asMap(textNode)?['runs']);
     if (runs == null || runs.isEmpty) return null;
     return _plainText(
-      _asMap(_asMap(_asMap(runs.first)?['navigationEndpoint'])
-          ?['watchEndpoint'])?['videoId'],
+      _asMap(
+        _asMap(_asMap(runs.first)?['navigationEndpoint'])?['watchEndpoint'],
+      )?['videoId'],
     );
   }
 
   /// Mengambil URL thumbnail terbesar dari node thumbnail innertube.
   static String? _musicThumbnailUrl(dynamic node) {
-    final List<dynamic>? thumbnails = _asList(_asMap(
-      _asMap(_asMap(node)?['musicThumbnailRenderer'])?['thumbnail'],
-    )?['thumbnails']);
+    final List<dynamic>? thumbnails = _asList(
+      _asMap(
+        _asMap(_asMap(node)?['musicThumbnailRenderer'])?['thumbnail'],
+      )?['thumbnails'],
+    );
     if (thumbnails == null || thumbnails.isEmpty) return null;
     final String? url = _plainText(_asMap(thumbnails.last)?['url']);
     if (url == null || url.isEmpty) return null;
@@ -931,8 +1573,9 @@ class YouTubeMusicService {
     if (aspectRatio is String && aspectRatio.contains('16_9')) return true;
     final List<dynamic>? thumbnails = _asList(
       _asMap(
-        _asMap(_asMap(renderer['thumbnailRenderer'])
-            ?['musicThumbnailRenderer'])?['thumbnail'],
+        _asMap(
+          _asMap(renderer['thumbnailRenderer'])?['musicThumbnailRenderer'],
+        )?['thumbnail'],
       )?['thumbnails'],
     );
     if (thumbnails == null || thumbnails.isEmpty) return false;
@@ -1018,7 +1661,11 @@ class YouTubeMusicService {
       final List<MusicItem> items = <MusicItem>[];
       final Set<String> seen = <String>{...exclude};
       // Telusuri halaman saran sampai limit terpenuhi (maks. 6 halaman).
-      for (var page = 0; page < 6 && related != null && items.length < limit; page++) {
+      for (
+        var page = 0;
+        page < 6 && related != null && items.length < limit;
+        page++
+      ) {
         for (final Video video in related) {
           if (items.length >= limit) break;
           final MusicItem item = _videoToItem(video);
@@ -1067,6 +1714,8 @@ class YouTubeMusicService {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _pending.clear();
+    _loginRequired.clear();
     _streamCache.clear();
     _yt.close();
     _http.close();

@@ -1,0 +1,15 @@
+Sonora Flutter
+Copyright (c) 2026 MuhWldns
+Kode sumber Sonora tersedia di https://github.com/MuhWldns/Sonora-flutter
+
+Komponen pemutaran Android berikut menggunakan GNU GPL versi 3.
+Teks lisensi disertakan dalam GPL-3.0.txt.
+
+InnerTubeX v0.14.0 — MetrolistGroup dan para kontributor
+https://github.com/MetrolistGroup/innertubex/tree/v0.14.0
+
+NewPipe Extractor v0.26.3 — TeamNewPipe dan para kontributor
+https://github.com/TeamNewPipe/NewPipeExtractor/tree/v0.26.3
+
+Referensi integrasi pemutar dan WebView — BitChord dan para kontributor
+https://github.com/kushagrasinghx/BitChord/tree/7709344e7a1210945693155a7d61649e04b7bb0e

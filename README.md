@@ -26,7 +26,11 @@ Aplikasi ini berfokus pada pengalaman mendengarkan musik YouTube Music yang bers
 └──────────────────────┘   └────────────────────────┘
 ```
 
-> **Catatan Streaming & PO Token:** Klien memprioritaskan pemutaran langsung (*direct client-side playback*) dari GoogleVideo CDN menggunakan stream kontainer MP4 ber-track AAC (`mp4a.40.2` ~140–192 kbps). Format ini disajikan YouTube untuk pemutar media universal sehingga **bebas dari blokir anti-scraping HTTP 403** pada ExoPlayer Android tanpa memerlukan injeksi BotGuard PO Token. Proxy Sonora tetap didukung sebagai opsi sekunder.
+Saat pengguna memilih lagu lain, Sonora langsung menjeda lagu lama sebelum mencari stream baru. Jika pemuatan gagal, lagu lama tetap diam dan pengguna bisa mencoba lagi.
+
+Di Android, [InnerTubeX](https://github.com/MetrolistGroup/innertubex/tree/v0.14.0) meminta data pemutar melalui InnerTube, API internal YouTube. [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor/tree/v0.26.3) adalah pustaka terpisah yang membaca informasi video dan daftar stream. Sonora mencobanya jika jalur pertama gagal menyediakan audio. Mode otomatis mengutamakan AAC/M4A. Sebagai cadangan, Sonora dapat memutar MP4 yang juga memuat video sehingga penggunaan data bisa lebih tinggi. Sonora memeriksa respons media sebelum menyimpan URL ke cache.
+
+Kedua pustaka Android berjalan tanpa sesi akun. Jika YouTube meminta verifikasi, Sonora beralih ke alur masuk YouTube Music. Pemutaran tanpa login bergantung pada ketersediaan lagu dan keputusan layanan.
 
 ## Fitur
 
@@ -65,7 +69,7 @@ Aplikasi ini berfokus pada pengalaman mendengarkan musik YouTube Music yang bers
 ### Prasyarat
 
 - Flutter SDK 3.44.2 atau lebih baru (Dart 3.12+).
-- Android SDK, API level 21 sampai 36+.
+- Android SDK Platform 37.0 untuk kompilasi, JDK 17, dan akses ke JitPack untuk mengunduh dependensi Android.
 - Instance proxy Sonora Music (opsional, jika ingin mengaktifkan sinkronisasi proxy).
 
 ### Instalasi
@@ -170,7 +174,7 @@ Fitur opsional untuk masuk ke akun YouTube Music milik pengguna sendiri. Login m
 
 ## Lisensi
 
-Proyek ini dilisensikan di bawah [Lisensi MIT](LICENSE).
+Kode asli Sonora menggunakan [Lisensi MIT](LICENSE). Lihat [pemberitahuan komponen Android](android/app/src/main/assets/licenses/NOTICE.txt) untuk sumber dan lisensi pustaka pemutaran.
 
 ```
 Copyright (c) 2026 MuhWldns

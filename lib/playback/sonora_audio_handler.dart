@@ -1,3 +1,5 @@
+library;
+
 import 'dart:async';
 import 'dart:io';
 
@@ -34,6 +36,7 @@ abstract interface class SonoraPlaybackHandler implements AudioHandler {
   ValueListenable<String?> get error;
   Stream<Duration> get positionStream;
   Duration get position;
+
   /// Android equalizer exposed for the settings UI, or `null` when the
   /// platform does not support it.
   AndroidEqualizer? get equalizer;
@@ -134,6 +137,7 @@ class SonoraAudioHandler extends BaseAudioHandler
       }
     }
     final AudioPlayer player = AudioPlayer(
+      useProxyForRequestHeaders: false,
       audioPipeline: equalizer == null
           ? null
           : AudioPipeline(androidAudioEffects: <AndroidEqualizer>[equalizer]),
@@ -153,8 +157,11 @@ class SonoraAudioHandler extends BaseAudioHandler
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
     final handler = await AudioService.init<SonoraAudioHandler>(
-      builder: () =>
-          SonoraAudioHandler(api: api, ytService: ytService, settings: settings),
+      builder: () => SonoraAudioHandler(
+        api: api,
+        ytService: ytService,
+        settings: settings,
+      ),
       config: const AudioServiceConfig(
         androidNotificationChannelId: 'com.example.sonora_flutter.playback',
         androidNotificationChannelName: 'Sonora playback',
@@ -202,14 +209,19 @@ class SonoraAudioHandler extends BaseAudioHandler
     unawaited(
       equalizer.parameters
           .then((AndroidEqualizerParameters parameters) async {
-        await equalizer.setEnabled(store.equalizerEnabled);
-        final List<int> gains = store.equalizerBands;
-        for (var i = 0; i < parameters.bands.length && i < gains.length; i++) {
-          await parameters.bands[i].setGain(gains[i].toDouble());
-        }
-      }).catchError((Object _) {
-        // The equalizer is optional; platform failures are ignored.
-      }),
+            await equalizer.setEnabled(store.equalizerEnabled);
+            final List<int> gains = store.equalizerBands;
+            for (
+              var i = 0;
+              i < parameters.bands.length && i < gains.length;
+              i++
+            ) {
+              await parameters.bands[i].setGain(gains[i].toDouble());
+            }
+          })
+          .catchError((Object _) {
+            // The equalizer is optional; platform failures are ignored.
+          }),
     );
   }
 
@@ -219,41 +231,74 @@ class SonoraAudioHandler extends BaseAudioHandler
   /// item is preserved by looking it up in the filtered list. Repeated calls
   /// with an identical queue are idempotent and simply (re)start playback.
   @override
-  Future<void> playItems(List<MusicItem> items, {int startIndex = 0}) {
+  Future<void> playItems(List<MusicItem> items, {int startIndex = 0}) async {
     final generation = ++_generation;
-    return _enqueue(() async {
+    final playable = items.where((item) => item.isPlayable).toList();
+    if (_disposed) return;
+    if (playable.isEmpty) {
+      _publishError('Tidak ada lagu yang dapat diputar.');
+      return;
+    }
+    final requested = startIndex >= 0 && startIndex < items.length
+        ? items[startIndex]
+        : playable.first;
+    final index = playable
+        .indexWhere((item) => _sameTrack(item, requested))
+        .clamp(0, playable.length - 1);
+    final signature = playable.map(_trackKey).toList();
+    final selected = playable[index];
+    final reload = error.value != null || !listEquals(signature, _signature);
+    error.value = null;
+    // The sequence event arrives after the new source is loaded. Silence
+    // the outgoing track at selection time, before any network request.
+    await _onSongChangeRequested(selected);
+    if (_disposed || generation != _generation) return;
+    // Resolve outside the mutation chain so a slow request cannot block a tap.
+    final source = reload ? await _resolveSource(selected) : null;
+    if (_disposed || generation != _generation) return;
+    await _enqueue(() async {
       if (_disposed || generation != _generation) return;
-      final playable = items.where((item) => item.isPlayable).toList();
-      if (playable.isEmpty) {
-        _publishError('No playable tracks were provided.');
-        return;
-      }
-      final requested = (startIndex >= 0 && startIndex < items.length)
-          ? items[startIndex]
-          : null;
-      var index = requested == null
-          ? 0
-          : playable.indexWhere(
-              (item) => _sameTrack(item, requested),
+      if (reload) {
+        if (source == null) {
+          await _player.pause();
+          if (generation == _generation) {
+            _publishError(
+              _yt.requiresSignIn(selected.videoId!)
+                  ? 'YouTube meminta verifikasi untuk lagu ini.'
+                  : 'Audio tidak tersedia. Periksa koneksi atau pilih lagu lain.',
             );
-      if (index < 0) index = 0;
-
-      final signature = playable.map(_trackKey).toList();
-      if (!listEquals(signature, _signature)) {
-        final loaded = await _applyQueue(playable, signature, index);
-        if (!loaded) return;
-      } else if (_player.sequenceState.currentIndex != index) {
-        // Same queue, different selected item: jump without reloading streams.
-        try {
-          await _player.seek(Duration.zero, index: index);
-        } on PlayerInterruptedException {
-          return;
-        } on PlayerException catch (exception) {
-          _publishError(_describe(exception));
+          }
           return;
         }
+        _signature = const [];
+        try {
+          await _player
+              .setAudioSource(source, initialPosition: Duration.zero)
+              .timeout(const Duration(seconds: 20));
+        } on PlayerInterruptedException {
+          return;
+        } catch (exception) {
+          if (_disposed || generation != _generation) return;
+          _yt.invalidateStream(selected.videoId!);
+          await _player.stop();
+          if (generation != _generation) return;
+          _publishError(
+            exception is PlayerException
+                ? _describe(exception)
+                : 'Gagal memuat audio. Coba lagi.',
+          );
+          return;
+        }
+        if (_disposed || generation != _generation) return;
+        _signature = [_trackKey(selected)];
+        _publishQueue();
+        _publishMediaItem();
+        _pruneCacheIfNeeded();
+        unawaited(_fillRemainingQueue(playable, index, generation));
+      } else if (_player.sequenceState.currentIndex != index ||
+          _player.processingState == ProcessingState.completed) {
+        await _player.seek(Duration.zero, index: index);
       }
-      // A newer request may have arrived while loading; if so, it owns playback.
       if (_disposed || generation != _generation) return;
       _consecutiveErrors = 0;
       error.value = null;
@@ -262,109 +307,69 @@ class SonoraAudioHandler extends BaseAudioHandler
     });
   }
 
-  /// Memuat lagu pertama secara langsung lalu mengisi sisanya di latar
-  /// belakang. Dengan begitu audio mulai secepat mungkin tanpa menunggu
-  /// resolusi seluruh antrean.
-  Future<bool> _applyQueue(
-    List<MusicItem> playable,
-    List<String> signature,
-    int startIndex,
-  ) async {
-    final int safeIndex = startIndex.clamp(0, playable.length - 1);
-
-    // 1. Resolve lagu pertama saja — ini yang menentukan seberapa cepat audio mulai.
-    final MusicItem firstItem = playable[safeIndex];
-    Uri? firstUri;
-    try {
-      firstUri = await _yt.resolveStreamUri(
-        firstItem.videoId!,
-        quality: settings?.audioQuality ?? AudioQuality.auto,
-      );
-    } catch (_) {}
-    if (firstUri == null) {
-      _publishError('Lagu ini tidak dapat diputar saat ini.');
-      return false;
+  Future<void> _onSongChangeRequested(MusicItem selected) async {
+    final current = _player.sequenceState.currentSource?.tag;
+    if (!_player.playing ||
+        (current is MusicItem && _sameTrack(current, selected))) {
+      return;
     }
-
-    // 2. Set hanya lagu pertama ke player — audio bisa langsung mulai.
-    try {
-      await _player.setAudioSource(
-        _audioSourceFor(firstItem, firstUri),
-        initialPosition: Duration.zero,
-      );
-    } on PlayerInterruptedException {
-      return false;
-    } on PlayerException catch (exception) {
-      _publishError(_describe(exception));
-      return false;
-    } catch (exception) {
-      _publishError(exception.toString());
-      return false;
-    }
-    _signature = <String>[_trackKey(firstItem)];
-    _publishQueue();
-    _publishMediaItem();
-    _pruneCacheIfNeeded();
-
-    // 3. Isi sisa antrean di latar belakang — tidak menghalangi playback.
-    unawaited(_fillRemainingQueue(playable, safeIndex));
-    return true;
+    // Keep the prepared queue so a selection within it can seek immediately.
+    await _player.pause();
   }
 
-  /// Mengisi sisa antrean di latar belakang setelah lagu pertama mulai.
-  Future<void> _fillRemainingQueue(
-    List<MusicItem> playable,
-    int firstIndex,
-  ) async {
-    final List<(int, MusicItem)> remaining = <(int, MusicItem)>[];
-    for (var i = 0; i < playable.length; i++) {
-      if (i != firstIndex) remaining.add((i, playable[i]));
-    }
-    if (remaining.isEmpty) return;
-
-    // Resolusi paralel terbatas (8 worker) agar tidak membanjiri YouTube.
-    final List<AudioSource?> resolved = List<AudioSource?>.filled(
-      remaining.length,
-      null,
+  Future<AudioSource?> _resolveSource(MusicItem item) async {
+    final id = item.videoId!;
+    final uri = await _yt.resolveStreamUri(
+      id,
+      quality: settings?.audioQuality ?? AudioQuality.auto,
     );
-    int cursor = 0;
+    if (uri == null) return null;
+    return AudioSource.uri(
+      uri,
+      tag: item,
+      headers: YouTubeMusicService.mediaHeaders(uri),
+    );
+  }
+
+  Future<List<AudioSource>> _resolveBatch(
+    List<MusicItem> items,
+    int generation,
+  ) async {
+    final resolved = List<AudioSource?>.filled(items.length, null);
+    var cursor = 0;
     Future<void> worker() async {
-      while (cursor < remaining.length) {
-        final int i = cursor++;
-        final (int originalIndex, MusicItem item) = remaining[i];
-        final String? videoId = item.videoId;
-        if (videoId == null || videoId.isEmpty) continue;
-        try {
-          final Uri? uri = await _yt.resolveStreamUri(
-            videoId,
-            quality: settings?.audioQuality ?? AudioQuality.auto,
-          );
-          if (uri != null) resolved[i] = _audioSourceFor(item, uri);
-        } catch (_) {
-          // Lewati lagu yang gagal diresolve.
-        }
+      while (!_disposed && generation == _generation && cursor < items.length) {
+        final i = cursor++;
+        if (items[i].isPlayable) resolved[i] = await _resolveSource(items[i]);
       }
     }
-    await Future.wait(<Future<void>>[
-      for (var w = 0; w < 8; w++) worker(),
-    ]);
 
-    if (_disposed) return;
+    await Future.wait([for (var i = 0; i < 3; i++) worker()]);
+    return resolved.whereType<AudioSource>().toList();
+  }
 
-    // Susun sumber sesuai urutan asli, sisipkan setelah lagu pertama.
-    final List<AudioSource> sources = <AudioSource>[];
-    for (final AudioSource? source in resolved) {
-      if (source != null) sources.add(source);
-    }
-    if (sources.isEmpty) return;
-    try {
-      await _player.addAudioSources(sources);
-      // Perbarui signature agar konsisten dengan native playlist.
-      _signature = playable.map(_trackKey).toList();
-      _publishQueue();
-    } on PlayerInterruptedException {
-      // Antrean baru menggantikan yang lama; biarkan yang terbaru menang.
-    }
+  Future<void> _fillRemainingQueue(
+    List<MusicItem> playable,
+    int index,
+    int generation,
+  ) async {
+    if (playable.length == 1) return;
+    final after = await _resolveBatch(playable.sublist(index + 1), generation);
+    final before = await _resolveBatch(playable.sublist(0, index), generation);
+    await _enqueue(() async {
+      if (_disposed || generation != _generation) return;
+      if (after.isNotEmpty) await _player.addAudioSources(after);
+      if (_disposed || generation != _generation) return;
+      if (before.isNotEmpty) await _player.insertAudioSources(0, before);
+      _syncQueue();
+    });
+  }
+
+  void _syncQueue() {
+    _signature = _player.sequence
+        .map((source) => _trackKey(source.tag as MusicItem))
+        .toList();
+    _publishQueue();
   }
 
   void _pruneCacheIfNeeded() {
@@ -374,83 +379,29 @@ class SonoraAudioHandler extends BaseAudioHandler
     }
   }
 
-  /// Membangun sumber audio untuk satu lagu dengan header seperti klien YouTube.
-  AudioSource _audioSourceFor(MusicItem item, Uri uri) => AudioSource.uri(
-    uri,
-    tag: item,
-    headers: const <String, String>{
-      'User-Agent':
-          'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip',
-    },
-  );
-
-  /// Menambahkan saran radio ke ekor antrean tanpa memutus lagu yang sedang
-  /// diputar (AutoPlay). Lagu yang gagal diselesaikan URI-nya dilewati.
-  ///
-  /// Diserialisasi lewat [_enqueue] dan menunggu pemuatan awal selesai agar
-  /// tidak berbenturan dengan prepare lagu pertama — benturan itulah yang
-  /// membuat lagu lambat mulai dan antrean tampak kosong di UI.
+  /// Keep radio network requests out of the queue mutation chain.
   @override
-  Future<void> appendSuggestions(List<MusicItem> items, {String? afterVideoId}) {
-    return _enqueue(() async {
-      if (_disposed || items.isEmpty) return;
-      // Antrean bisa berganti selama saran diambil; lewati bila ekor antrean
-      // bukan lagi lagu yang menjadi seed saran ini.
-      if (afterVideoId != null) {
-        final sequence = _player.sequence;
-        final Object? lastTag = sequence.isNotEmpty ? sequence.last.tag : null;
-        final String? lastVideoId = lastTag is MusicItem ? lastTag.videoId : null;
-        if (lastVideoId != afterVideoId) return;
+  Future<void> appendSuggestions(
+    List<MusicItem> items, {
+    String? afterVideoId,
+  }) async {
+    final generation = _generation;
+    bool canAppend() {
+      if (_disposed || generation != _generation || _player.sequence.isEmpty) {
+        return false;
       }
-      if (_player.playerState.processingState == ProcessingState.loading) {
-        try {
-          await _player.playerStateStream
-              .firstWhere(
-                (PlayerState state) =>
-                    state.processingState != ProcessingState.loading,
-              )
-              .timeout(const Duration(seconds: 8));
-        } catch (_) {
-          return;
-        }
-      }
-      if (_disposed) return;
-      // Resolusi URI dijalankan paralel terbatas agar puluhan saran tidak
-      // diselesaikan satu per satu.
-      final List<AudioSource?> resolved = List<AudioSource?>.filled(
-        items.length,
-        null,
-      );
-      int cursor = 0;
-      Future<void> worker() async {
-        while (cursor < items.length) {
-          final int i = cursor++;
-          final String? videoId = items[i].videoId;
-          if (videoId == null || videoId.isEmpty) continue;
-          try {
-            final Uri? uri = await _yt.resolveStreamUri(
-              videoId,
-              quality: settings?.audioQuality ?? AudioQuality.auto,
-            );
-            if (uri != null) resolved[i] = _audioSourceFor(items[i], uri);
-          } catch (_) {
-            // Lewati saran yang tidak dapat diselesaikan.
-          }
-        }
-      }
-      await Future.wait(<Future<void>>[
-        for (var w = 0; w < 8; w++) worker(),
-      ]);
-      final List<AudioSource> sources = resolved
-          .whereType<AudioSource>()
-          .toList();
-      if (_disposed || sources.isEmpty) return;
-      try {
-        await _player.addAudioSources(sources);
-        _publishQueue();
-      } on PlayerInterruptedException {
-        // Antrean baru menggantikan yang lama; biarkan yang terbaru menang.
-      }
+      final tag = _player.sequence.last.tag;
+      return afterVideoId == null ||
+          (tag is MusicItem && tag.videoId == afterVideoId);
+    }
+
+    if (!canAppend()) return;
+    final sources = await _resolveBatch(items, generation);
+    if (sources.isEmpty || !canAppend()) return;
+    await _enqueue(() async {
+      if (!canAppend()) return;
+      await _player.addAudioSources(sources);
+      _syncQueue();
     });
   }
 
@@ -509,7 +460,9 @@ class SonoraAudioHandler extends BaseAudioHandler
       _player.play().catchError((Object cause) {
         if (cause is PlayerInterruptedException) return;
         _publishError(
-          cause is PlayerException ? _describe(cause) : cause.toString(),
+          cause is PlayerException
+              ? _describe(cause)
+              : 'Gagal memutar lagu. Coba lagi.',
         );
       }),
     );
@@ -523,7 +476,7 @@ class SonoraAudioHandler extends BaseAudioHandler
     final next = _operations.then((_) => operation());
     _operations = next.catchError((Object _) {});
     return next.catchError((Object cause) {
-      _publishError(cause.toString());
+      _publishError('Gagal memutar lagu. Coba lagi.');
     });
   }
 
@@ -531,7 +484,7 @@ class SonoraAudioHandler extends BaseAudioHandler
   void _runGuarded(Future<void> Function() operation) {
     unawaited(
       operation().catchError((Object cause, StackTrace stackTrace) {
-        _publishError(cause.toString());
+        _publishError('Gagal memutar lagu. Coba lagi.');
       }),
     );
   }
@@ -568,11 +521,17 @@ class SonoraAudioHandler extends BaseAudioHandler
   }
 
   void _onPlayerError(PlayerException exception) {
+    final tag = _player.sequenceState.currentSource?.tag;
+    if (tag is MusicItem && tag.videoId != null) {
+      _yt.invalidateStream(tag.videoId!);
+    }
+    _signature = const [];
     _publishError(_describe(exception));
+    final generation = _generation;
     _consecutiveErrors++;
     if (_consecutiveErrors <= 3 && _player.hasNext) {
       Future<void>.delayed(const Duration(milliseconds: 1200), () {
-        if (!_disposed && _player.hasNext) {
+        if (!_disposed && generation == _generation && _player.hasNext) {
           unawaited(skipToNext());
         }
       });
@@ -595,13 +554,14 @@ class SonoraAudioHandler extends BaseAudioHandler
         playing: inError ? false : state.playing,
         controls: <MediaControl>[
           MediaControl.skipToPrevious,
-          if (state.playing && !inError) MediaControl.pause else MediaControl.play,
+          if (state.playing && !inError)
+            MediaControl.pause
+          else
+            MediaControl.play,
           MediaControl.skipToNext,
         ],
         androidCompactActionIndices: const <int>[0, 1, 2],
-        systemActions: const <MediaAction>{
-          MediaAction.seek,
-        },
+        systemActions: const <MediaAction>{MediaAction.seek},
         updatePosition: event?.updatePosition ?? _player.position,
         bufferedPosition: event?.bufferedPosition ?? Duration.zero,
         speed: _player.speed,
@@ -704,7 +664,7 @@ class SonoraAudioHandler extends BaseAudioHandler
         message.contains('timed out')) {
       return 'Gagal memuat audio. Periksa koneksi internet Anda.';
     }
-    return message.isNotEmpty ? message : 'Gagal memutar lagu (Error $code)';
+    return 'Gagal memutar lagu. Coba lagi.';
   }
 
   @override
@@ -723,7 +683,8 @@ class SonoraAudioHandler extends BaseAudioHandler
     await _player.setLoopMode(switch (repeatMode) {
       AudioServiceRepeatMode.none => LoopMode.off,
       AudioServiceRepeatMode.one => LoopMode.one,
-      AudioServiceRepeatMode.all || AudioServiceRepeatMode.group => LoopMode.all,
+      AudioServiceRepeatMode.all ||
+      AudioServiceRepeatMode.group => LoopMode.all,
     });
     _publishPlaybackState();
   }
